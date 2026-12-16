@@ -215,7 +215,7 @@
         <div class="report-actions mt-4">
           <div><h4 class="h5 mb-1">Export this view</h4><p class="small text-secondary mb-0">Download metrics, monthly values and ranked products with the applied filters.</p></div>
           <div class="d-flex gap-2 flex-wrap">
-            <form method="POST" data-download="market_insights_report.csv"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="bi_csv"><button type="submit" class="btn btn-outline-secondary"><i class="bi bi-file-earmark-spreadsheet me-1" aria-hidden="true"></i>Download CSV</button></form>
+            <form method="POST" action="{{ url_for('home') }}" data-download="market_insights_report.csv"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="bi_csv"><button type="submit" class="btn btn-outline-secondary"><i class="bi bi-file-earmark-spreadsheet me-1" aria-hidden="true"></i>Download CSV</button></form>
             <form method="POST" target="_blank" rel="noopener"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="bi_print"><button type="submit" class="btn btn-primary"><i class="bi bi-printer me-1" aria-hidden="true"></i>Print / Save PDF</button></form>
           </div>
           <p class="download-feedback small mb-0 w-100" role="status" hidden></p>
@@ -278,7 +278,7 @@
         </div>
         {% if segment_total>1000 %}<p class="small text-secondary">Showing the first 1,000 of {{ segment_total }} customers; download the CSV to view all segments.</p>{% endif %}
         <div class="table-responsive segmentation-scroll" tabindex="0" aria-label="Customer segmentation table">{{ segmentation_table|safe }}</div>
-        <form method="POST" class="mt-3" data-download="customer_segmentation.csv"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="segment_csv"><button type="submit" class="btn btn-outline-secondary"><i class="bi bi-download me-1" aria-hidden="true"></i>Download segmentation CSV</button><p class="download-feedback small mt-2 mb-0" role="status" hidden></p></form>
+        <form method="POST" action="{{ url_for('home') }}" class="mt-3" data-download="customer_segmentation.csv"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="segment_csv"><button type="submit" class="btn btn-outline-secondary"><i class="bi bi-download me-1" aria-hidden="true"></i>Download segmentation CSV</button><p class="download-feedback small mt-2 mb-0" role="status" hidden></p></form>
       </div></section>
     {% endif %}
     {% if customers %}

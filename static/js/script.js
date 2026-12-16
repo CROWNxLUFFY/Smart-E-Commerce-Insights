@@ -90,7 +90,9 @@ document.addEventListener("DOMContentLoaded", () => {
         form.setAttribute("aria-busy", "true");
         show("Preparing CSV…");
         try {
-          const response = await fetch(form.action, {
+          // The hidden input named "action" shadows form.action in the DOM.
+          const endpoint = form.getAttribute("action") || window.location.pathname;
+          const response = await fetch(endpoint, {
             method:"POST", body:new FormData(form), credentials:"same-origin",
             cache:"no-store"
           });
