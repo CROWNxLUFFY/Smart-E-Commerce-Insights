@@ -550,7 +550,7 @@ class="form-select form-select-lg">
 
 {% for customer in customers %}
 
-<option value="{{ customer }}">
+<option value="{{ customer }}" {% if customer == selected_customer %}selected{% endif %}>
 
 {{ customer }}
 
@@ -679,62 +679,76 @@ No recommendations available.
 </div>
 
 {% endif %}
-{% if forecast_chart %}
-
+{% if forecast_result %}
 <section id="forecast" class="dashboard-section">
-
 <div class="glass-card mb-5">
-
-<div class="section-header">
-
-<div>
-
-<h3>
-
-<i class="bi bi-graph-up-arrow me-2"></i>
-
-AI Sales Forecast
-
-</h3>
-
-<p>
-
-Predicting future sales using the ARIMA forecasting model
-
-</p>
-
+  <div class="section-header">
+    <div>
+      <h3><i class="bi bi-graph-up-arrow me-2"></i>AI Sales Forecast</h3>
+      <p>Forecast monthly sales with ARIMA or annual SARIMA.</p>
+    </div>
+    {% if forecast_result.model %}
+    <div class="section-badge">{{ forecast_result.model }} · {{ forecast_horizon }} months</div>
+    {% endif %}
+  </div>
+  <form method="POST" class="row g-3 align-items-end mt-3" data-forecast-form>
+    <input type="hidden" name="forecast_action" value="1">
+    {% if selected_customer %}<input type="hidden" name="selected_customer" value="{{ selected_customer }}">{% endif %}
+    <div class="col-lg-5">
+      <label for="forecastModel" class="form-label">Forecast model</label>
+      <select id="forecastModel" name="forecast_model" class="form-select form-select-lg">
+        <option value="auto" {% if forecast_model == 'auto' %}selected{% endif %}>Automatic (recommended)</option>
+        <option value="arima" {% if forecast_model == 'arima' %}selected{% endif %}>ARIMA</option>
+        <option value="sarima" {% if forecast_model == 'sarima' %}selected{% endif %}>SARIMA (annual seasonality)</option>
+      </select>
+    </div>
+    <div class="col-lg-4">
+      <label for="forecastHorizon" class="form-label">Forecast duration</label>
+      <select id="forecastHorizon" name="forecast_horizon" class="form-select form-select-lg">
+        {% for months in [3, 6, 12] %}
+        <option value="{{ months }}" {% if forecast_horizon == months %}selected{% endif %}>{{ months }} months</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-lg-3 d-grid">
+      <button type="submit" class="btn btn-primary btn-lg">Update Forecast</button>
+    </div>
+  </form>
+  {% if forecast_result.months %}
+  <p class="mt-3 mb-1">History: {{ forecast_result.months }} consecutive months.</p>
+  {% endif %}
+  {% if forecast_result.message %}
+  <div class="alert alert-info mt-3">{{ forecast_result.message }}</div>
+  {% endif %}
+  {% if forecast_result.scores %}
+  <h5 class="mt-4">Historical model validation</h5>
+  <p class="small">Expanding-window, 3-month holdouts. Lower error is better; both scores use the dataset currency.</p>
+  <div class="table-responsive">
+    <table class="table align-middle">
+      <thead><tr><th>Model</th><th>MAE</th><th>RMSE</th><th>Validation months</th></tr></thead>
+      <tbody>
+        {% for score in forecast_result.scores %}
+        <tr>
+          <td>{{ score.model }}{% if forecast_result.model == score.model %} (selected){% endif %}</td>
+          <td>{{ "{:,.2f}".format(score.mae) }}</td>
+          <td>{{ "{:,.2f}".format(score.rmse) }}</td>
+          <td>{{ score.observations }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  {% if forecast_result.chart %}
+  <div class="forecast-container mt-4">{{ forecast_result.chart | safe }}</div>
+  {% endif %}
+  {% if forecast_result.notes %}
+  <ul class="small mt-3 mb-0">
+  {% for note in forecast_result.notes %}<li>{{ note }}</li>{% endfor %}
+  </ul>
+  {% endif %}
 </div>
-
-<div class="section-badge">
-
-6 Month Forecast
-
-</div>
-
-</div>
-
-<div class="forecast-container mt-4">
-
-{{ forecast_chart|safe }}
-
-</div>
-
-</div>
-
 </section>
-
-{% endif %}
-
-{% if forecast_message %}
-
-<div class="alert alert-info shadow-sm">
-
-<i class="bi bi-info-circle-fill me-2"></i>
-
-{{ forecast_message }}
-
-</div>
-
 {% endif %}
 
 <footer class="footer-section">

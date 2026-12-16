@@ -2,15 +2,16 @@ from flask import Flask, render_template, request, session
 import pandas as pd
 from sklearn.cluster import KMeans
 from mlxtend.frequent_patterns import apriori, association_rules
-from statsmodels.tsa.arima.model import ARIMA
-import plotly.graph_objects as go
+from forecasting import generate_forecast, normalize_settings
 import os
 import uuid
 from io import BytesIO
 from supabase import create_client
 
 app = Flask(__name__)
-app.secret_key = "market_insights_secret_key"
+app.secret_key = os.environ.get("FLASK_SECRET_KEY")
+if not app.secret_key or len(app.secret_key) < 32:
+    raise RuntimeError("FLASK_SECRET_KEY must be configured with at least 32 characters.")
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
 
@@ -41,61 +42,6 @@ def get_dynamic_labels(k):
         [f"Segment {i+1}" for i in range(k)]
     )
 
-def generate_forecast(df, date_col, quantity_col, price_col):
-
-    forecast_chart = None
-    forecast_message = None
-
-    if not date_col or not price_col:
-        return forecast_chart, forecast_message
-
-    try:
-
-        forecast_df = df.copy()
-
-        forecast_df[date_col] = pd.to_datetime(
-            forecast_df[date_col],
-            errors="coerce"
-        )
-
-        forecast_df.dropna(
-            subset=[date_col],
-            inplace=True
-        )
-
-        forecast_df["Sales"] = (
-            forecast_df[quantity_col]
-            * forecast_df[price_col]
-        )
-
-        sales_ts = (
-            forecast_df.groupby(
-                forecast_df[date_col].dt.to_period("M")
-            )["Sales"]
-            .sum()
-        )
-
-        sales_ts.index = sales_ts.index.to_timestamp()
-
-        if len(sales_ts) < 6:
-            return None, "At least 6 months of data required."
-
-        model = ARIMA(
-            sales_ts,
-            order=(1,1,1)
-        )
-
-        forecast = (
-            model.fit()
-            .forecast(steps=6)
-        )
-
-        return sales_ts, forecast
-
-    except Exception as e:
-
-        return None, str(e)
-
 @app.route("/", methods=["GET", "POST"])
 def home():
 
@@ -113,11 +59,19 @@ def home():
     selected_customer = None
     purchased_products = []
     recommended_products = []
-    forecast_chart = None
-    forecast_message = None
+    forecast_result = None
+    df = None
+    date_col = quantity_col = price_col = None
+    forecast_model, forecast_horizon = normalize_settings(
+        request.form.get("forecast_model", session.get("forecast_model", "auto")),
+        request.form.get("forecast_horizon", session.get("forecast_horizon", 6))
+    )
+    if request.method == "POST":
+        session["forecast_model"] = forecast_model
+        session["forecast_horizon"] = forecast_horizon
 
     # CUSTOMER RECOMMENDATION BUTTON
-    if request.method == "POST" and "selected_customer" in request.form and "csv_file" in session:
+    if request.method == "POST" and ("selected_customer" in request.form or "forecast_action" in request.form) and "csv_file" in session:
 
         selected_customer = request.form.get("selected_customer")
 
@@ -129,7 +83,7 @@ def home():
 
             df = pd.read_csv(BytesIO(response))
 
-            filename = "Uploaded Dataset"
+            filename = session.get("dataset_name", "Uploaded Dataset")
 
             columns = df.columns.tolist()
             price_col = detect_column(
@@ -139,7 +93,7 @@ def home():
 
             date_col = detect_column(
                 columns,
-                ["date", "time", "order"]
+                ["date", "timestamp", "time"]
             )
 
             customer_col = detect_column(
@@ -156,179 +110,93 @@ def home():
                 columns,
                 ["quantity", "qty", "count"]
             )
-            sales_ts, forecast = generate_forecast(
-                df,
-                date_col,
-                quantity_col,
-                price_col
-            )
-
-            if sales_ts is not None:
-
-                fig = go.Figure()
-
-                fig.add_trace(
-                    go.Scatter(
-                        x=sales_ts.index,
-                        y=sales_ts.values,
-                        mode="lines+markers",
-                        name="Historical Sales",
-                        line=dict(
-                            color="#4F46E5",
-                            width=4,
-                            shape="spline"
-                        ),
-                        marker=dict(
-                            size=8,
-                            color="#4F46E5",
-                            line=dict(
-                                color="white",
-                                width=2
-                            )
-                        ),
-                        fill="tozeroy",
-                        fillcolor="rgba(79,70,229,0.08)"
-                    )
-                )
-
-                fig.add_trace(
-                    go.Scatter(
-                        x=forecast.index,
-                        y=forecast.values,
-                        mode="lines+markers",
-                        name="Forecasted Sales",
-                        line=dict(
-                            color="#06B6D4",
-                            width=4,
-                            dash="dash",
-                            shape="spline"
-                        ),
-                        marker=dict(
-                            size=8,
-                            color="#06B6D4",
-                            line=dict(
-                                color="white",
-                                width=2
-                            )
-                        )
-                    )
-                )
-
-                fig.add_shape(
-                    type="line",
-                    x0=forecast.index[0],
-                    x1=forecast.index[0],
-                    y0=min(sales_ts.min(), forecast.min()),
-                    y1=max(sales_ts.max(), forecast.max()),
-                    line=dict(
-                        color="red",
-                        width=2,
-                        dash="dash"
-                    )
-                )
-
-                fig.update_layout(
-                    title=dict(
-                        text="📈 AI Sales Forecast",
-                        x=0.5
-                    ),
-                    template="plotly_white",
-                    height=600,
-                    hovermode="x unified",
-                    paper_bgcolor="rgba(0,0,0,0)",
-                    plot_bgcolor="white"
-                )
-
-                forecast_chart = fig.to_html(
-                    full_html=False,
-                    config={
-                        "displayModeBar": False,
-                        "responsive": True
-                    }
-                )
-
-            customers = sorted(
-                df[customer_col]
-                .astype(str)
-                .unique()
-                .tolist()
-            )
-            total_customers = df[customer_col].nunique()
-            total_products = df[product_col].nunique()
-
-            if price_col:
-                sales_amount = (
-                    df[quantity_col] * df[price_col]
-                ).sum()
-
-                if sales_amount >= 10000000:
-                    total_sales = f"₹ {sales_amount/10000000:.2f} Cr"
-
-                elif sales_amount >= 100000:
-                    total_sales = f"₹ {sales_amount/100000:.2f} L"
-
-                elif sales_amount >= 1000:
-                    total_sales = f"₹ {sales_amount/1000:.2f} K"
-
-                else:
-                    total_sales = f"₹ {sales_amount:.2f}"
-
-            transactions = len(df)
-
-            preview_data = (
-                df.head()
-                .to_html(index=False)
-            )
-
-            purchased_products = (
-                df[
+            if customer_col and product_col and quantity_col:
+                customers = sorted(
                     df[customer_col]
                     .astype(str)
-                    == selected_customer
-                ][product_col]
-                .unique()
-                .tolist()
-            )
+                    .unique()
+                    .tolist()
+                )
+                total_customers = df[customer_col].nunique()
+                total_products = df[product_col].nunique()
 
-            basket = (
-                df.groupby(
-                    [customer_col, product_col]
-                )[quantity_col]
-                .sum()
-                .unstack()
-                .fillna(0)
-            )
+                if price_col:
+                    sales_amount = (
+                        df[quantity_col] * df[price_col]
+                    ).sum()
 
-            basket = basket > 0
+                    if sales_amount >= 10000000:
+                        total_sales = f"₹ {sales_amount/10000000:.2f} Cr"
 
-            frequent_items = apriori(
-                basket,
-                min_support=0.05,
-                use_colnames=True
-            )
+                    elif sales_amount >= 100000:
+                        total_sales = f"₹ {sales_amount/100000:.2f} L"
 
-            if not frequent_items.empty:
+                    elif sales_amount >= 1000:
+                        total_sales = f"₹ {sales_amount/1000:.2f} K"
 
-                rules = association_rules(
-                    frequent_items,
-                    metric="confidence",
-                    min_threshold=0.6
+                    else:
+                        total_sales = f"₹ {sales_amount:.2f}"
+
+                if not price_col:
+                    total_sales = "Price Column Missing"
+
+                transactions = len(df)
+
+                preview_data = (
+                    df.head()
+                    .to_html(index=False)
                 )
 
-                rec = set()
+                if selected_customer in customers:
+                    purchased_products = (
+                        df[
+                            df[customer_col]
+                            .astype(str)
+                            == selected_customer
+                        ][product_col]
+                        .unique()
+                        .tolist()
+                    )
 
-                for _, row in rules.iterrows():
+                    basket = (
+                        df.groupby(
+                            [customer_col, product_col]
+                        )[quantity_col]
+                        .sum()
+                        .unstack()
+                        .fillna(0)
+                    )
 
-                    if row["antecedents"].issubset(
-                        purchased_products
-                    ):
-                        rec.update(
-                            row["consequents"]
+                    basket = basket > 0
+
+                    frequent_items = apriori(
+                        basket,
+                        min_support=0.05,
+                        use_colnames=True
+                    )
+
+                    if not frequent_items.empty:
+
+                        rules = association_rules(
+                            frequent_items,
+                            metric="confidence",
+                            min_threshold=0.6
                         )
 
-                recommended_products = list(
-                    rec - set(purchased_products)
-                )
+                        rec = set()
+
+                        for _, row in rules.iterrows():
+
+                            if row["antecedents"].issubset(
+                                purchased_products
+                            ):
+                                rec.update(
+                                    row["consequents"]
+                                )
+
+                        recommended_products = list(
+                            rec - set(purchased_products)
+                        )
                 if price_col:
 
                     cust_features = (
@@ -392,6 +260,9 @@ def home():
                             .to_html(index=False)
                         )
 
+            else:
+                message = "Required columns could not be detected."
+
     # FILE UPLOAD
     elif request.method == "POST":
 
@@ -414,6 +285,7 @@ def home():
             session["csv_file"] = unique_filename
 
             filename = file.filename
+            session["dataset_name"] = filename
 
             columns = df.columns.tolist()
 
@@ -438,7 +310,7 @@ def home():
             )
             date_col = detect_column(
                 columns,
-                ["date", "time", "order"]
+                ["date", "timestamp", "time"]
             )
 
             if customer_col and product_col and quantity_col:
@@ -556,102 +428,17 @@ def home():
                             ]
                             .to_html(index=False)
                         )
-                        sales_ts, forecast = generate_forecast(
-                            df,
-                            date_col,
-                            quantity_col,
-                            price_col
-                        )
-
-                        if sales_ts is not None:
-
-                            fig = go.Figure()
-
-                            fig.add_trace(
-                                go.Scatter(
-                                    x=sales_ts.index,
-                                    y=sales_ts.values,
-                                    mode="lines+markers",
-                                    name="Historical Sales",
-                                    line=dict(
-                                        color="#4F46E5",
-                                        width=4,
-                                        shape="spline"
-                                    ),
-                                    marker=dict(
-                                        size=8,
-                                        color="#4F46E5",
-                                        line=dict(
-                                            color="white",
-                                            width=2
-                                        )
-                                    ),
-                                    fill="tozeroy",
-                                    fillcolor="rgba(79,70,229,0.08)"
-                                )
-                            )
-
-                            fig.add_trace(
-                                go.Scatter(
-                                    x=forecast.index,
-                                    y=forecast.values,
-                                    mode="lines+markers",
-                                    name="Forecasted Sales",
-                                    line=dict(
-                                        color="#06B6D4",
-                                        width=4,
-                                        dash="dash",
-                                        shape="spline"
-                                    ),
-                                    marker=dict(
-                                        size=8,
-                                        color="#06B6D4",
-                                        line=dict(
-                                            color="white",
-                                            width=2
-                                        )
-                                    )
-                                )
-                            )
-
-                            fig.add_shape(
-                                type="line",
-                                x0=forecast.index[0],
-                                x1=forecast.index[0],
-                                y0=min(sales_ts.min(), forecast.min()),
-                                y1=max(sales_ts.max(), forecast.max()),
-                                line=dict(
-                                    color="red",
-                                    width=2,
-                                    dash="dash"
-                                )
-                            )
-
-                            fig.update_layout(
-                                title=dict(
-                                    text="📈 AI Sales Forecast",
-                                    x=0.5
-                                ),
-                                template="plotly_white",
-                                height=600,
-                                hovermode="x unified",
-                                paper_bgcolor="rgba(0,0,0,0)",
-                                plot_bgcolor="white"
-                            )
-
-                            forecast_chart = fig.to_html(
-                                full_html=False,
-                                config={
-                                    "displayModeBar": False,
-                                    "responsive": True
-                                }
-                            )
-
             else:
 
                 message = (
                     "Required columns could not be detected."
                 )
+
+    if df is not None:
+        forecast_result = generate_forecast(
+            df, date_col, quantity_col, price_col,
+            model=forecast_model, horizon=forecast_horizon
+        )
 
     return render_template(
         "index.html",
@@ -667,8 +454,9 @@ def home():
         purchased_products=purchased_products,
         recommended_products=recommended_products,
         message=message,
-        forecast_chart=forecast_chart,
-        forecast_message=forecast_message
+        forecast_result=forecast_result,
+        forecast_model=forecast_model,
+        forecast_horizon=forecast_horizon
     )
 
 if __name__ == "__main__":
