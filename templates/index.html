@@ -146,8 +146,8 @@
           </div>
         </form>
         <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-2 mb-3">
-          <p class="small text-secondary mb-0">{{ kpi.rows }} of {{ bi_report.full_rows }} transaction rows · {{ kpi.products }} products
-            {% if bi_config.min_date %} · Dates: {{ bi_config.min_date }} to {{ bi_config.max_date }}{% else %} · No valid dates; date filtering unavailable{% endif %}
+          <p class="small text-secondary mb-0">{{ "{:,}".format(kpi.rows) }} of {{ "{:,}".format(bi_report.full_rows) }} transaction rows · {{ kpi.products }} {{ "product" if kpi.products == 1 else "products" }}
+            {% if bi_config.min_date %} · Dataset dates: {{ bi_config.min_date }} to {{ bi_config.max_date }}{% else %} · No valid dates; date filtering unavailable{% endif %}
             {% if bi_config.product_total>bi_config.products|length %} · Dropdown shows {{ bi_config.products|length }} most frequent products{% endif %}
           </p>
           <form method="POST" data-action="filter"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="bi_reset">
