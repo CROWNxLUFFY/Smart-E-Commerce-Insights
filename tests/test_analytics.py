@@ -210,6 +210,75 @@ class UploadTests(unittest.TestCase):
             self.bucket.upload.assert_not_called()
             self.quota.assert_not_called()
 
+    def test_filter_export_reset_and_keeps_ml_history(self):
+        from test_reporting import transactions
+        from reporting import filter_config
+        import csv
+        data=transactions()
+        self.bucket.download.return_value=data.to_csv(index=False).encode()
+        with self.app.test_client() as client:
+            token=self.token(client)
+            res=client.post("/",data={"csrf_token":token,"csv_file":(io.BytesIO(self.bucket.download.return_value),"trial.csv")},follow_redirects=True)
+            self.assertEqual(res.status_code,200)
+            self.assertIn(b"Sales Explorer",res.data)
+            selection=str(filter_config(data)["products"].index("Keyboard"))
+            res=client.post("/",data={"csrf_token":token,"action":"bi_filter","bi_start":"2024-01-03","bi_end":"2024-01-04","bi_product":selection})
+            self.assertEqual(res.status_code,200)
+            self.assertIn(b"2 of 7 transaction rows",res.data)
+            self.assertIn(b"AI Customer Segmentation",res.data)
+            self.assertIn(b"4</h2>",res.data)  # overall customer KPI stays on full history
+            response=client.post("/",data={"csrf_token":token,"action":"bi_csv"})
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.headers["Cache-Control"],"no-store")
+            self.assertIn("attachment",response.headers["Content-Disposition"])
+            rows=list(csv.reader(io.StringIO(response.data.decode("utf-8-sig"))))
+            self.assertIn(["KPI","Filtered data","Transaction rows","2"],rows)
+            self.assertIn(["KPI","Filtered data","Net sales (dataset currency)","150.0"],rows)
+            paper=client.post("/",data={"csrf_token":token,"action":"bi_print"})
+            self.assertEqual(paper.status_code,200)
+            self.assertIn(b"Filtered report",paper.data)
+            self.assertIn(b"2 of 7",paper.data)
+            segments=client.post("/",data={"csrf_token":token,"action":"segment_csv"})
+            self.assertEqual(segments.status_code,200)
+            self.assertEqual(len(list(csv.reader(io.StringIO(segments.data.decode("utf-8-sig"))))),5)
+            bad=client.post("/",data={"csrf_token":token,"action":"bi_filter","bi_start":"2024-01-04","bi_end":"2024-01-01"})
+            self.assertEqual(bad.status_code,400)
+            self.assertIn(b"start date must not be later",bad.data)
+            self.assertIn(b"2 of 7 transaction rows",bad.data)
+            response=client.post("/",data={"csrf_token":token,"action":"bi_reset"})
+            self.assertEqual(response.status_code,200)
+            self.assertIn(b"7 of 7 transaction rows",response.data)
+
+    def test_exports_require_session_and_csrf(self):
+        with self.app.test_client() as client:
+            token=self.token(client)
+            for action in ("bi_csv","bi_print","segment_csv"):
+                self.assertEqual(client.post("/",data={"action":action}).status_code,400)
+                res=client.post("/",data={"action":action,"csrf_token":token})
+                self.assertEqual(res.status_code,400)
+            self.bucket.download.assert_not_called()
+
+    def test_expired_export_no_download(self):
+        self.active.return_value=False
+        with self.app.test_client() as client:
+            token=self.token(client)
+            with client.session_transaction() as sess:
+                sess["csv_file"]="managed/00000000-0000-0000-0000-000000000001.csv"
+            res=client.post("/",data={"csrf_token":token,"action":"bi_csv"})
+            self.assertIn(b"expired or was removed",res.data)
+            self.bucket.download.assert_not_called()
+            self.assertNotIn("attachment",res.headers.get("Content-Disposition",""))
+
+    def test_public_sample_report_without_database(self):
+        with self.app.test_client() as client, patch.object(self.app_module,"supabase",None):
+            self.assertEqual(client.get("/").status_code,200)
+            with client.get("/static/datasets/sample-report.html") as response:
+                self.assertEqual(response.status_code,200)
+                self.assertIn(b"Synthetic sample",response.data)
+                self.assertIn(b"3,564",response.data)
+            self.quota.assert_not_called()
+            self.bucket.download.assert_not_called()
+
     def test_health_and_security_headers(self):
         response = self.app.test_client().get("/healthz")
         self.assertEqual(response.json, {"status":"ok","check":"application"})

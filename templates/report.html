@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Market Insights — Sales Report</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/report.css', v='1') }}">
+</head>
+<body>
+  <header class="report-toolbar"><a href="{{ url_for('home') }}">← Market Insights dashboard</a><button type="button" id="printReport">Print / Save PDF</button></header>
+  <main class="report-page">
+    <div class="report-header"><div><p class="brand">Market Insights AI</p><h1>Sales analytics report</h1><p class="muted">{{ filename }}</p></div><span class="tag">{% if sample %}Synthetic sample{% elif report.filtered %}Filtered report{% else %}Full dataset report{% endif %}</span></div>
+    {% if sample %}<p class="notice">Read-only example generated from the bundled synthetic 48-month dataset. No database connection or upload is required.</p>{% endif %}
+    <dl class="scope">
+      <div><dt>Date range</dt><dd>{{ report.filters.start or "All dates" }} — {{ report.filters.end or "All dates" }}</dd></div>
+      <div><dt>Product</dt><dd>{{ report.product if report.product is not none else "All products" }}</dd></div>
+      <div><dt>Rows included</dt><dd>{{ "{:,}".format(report.summary.rows) }} of {{ "{:,}".format(report.full_rows) }}</dd></div>
+    </dl>
+    <section class="kpis" aria-label="Key performance indicators">
+      <article><h2>Net sales</h2><strong>{% if report.summary.net_sales is not none %}{{ "{:,.2f}".format(report.summary.net_sales) }}{% else %}Unavailable{% endif %}</strong><p>Dataset currency</p></article>
+      <article><h2>Net units</h2><strong>{{ "{:,.2f}".format(report.summary.net_units) }}</strong><p>After returns</p></article>
+      <article><h2>Customers</h2><strong>{{ "{:,}".format(report.summary.customers) }}</strong><p>Distinct IDs</p></article>
+      <article><h2>Products</h2><strong>{{ "{:,}".format(report.summary.products) }}</strong><p>Distinct products</p></article>
+    </section>
+    {% if report.comparison %}<section class="comparison"><h2>Net sales comparison</h2><p>{{ report.comparison.label }}</p><strong>{{ "%+.1f"|format(report.comparison.change) }}%</strong><p>{{ "{:,.2f}".format(report.comparison.current) }} vs {{ "{:,.2f}".format(report.comparison.previous) }}. Observed rows only; periods may be incomplete.</p></section>{% endif %}
+    <section class="report-section">
+      <h2>Top products by {{ report.metric|lower }}</h2>
+      {% if report.top %}<table><thead><tr><th scope="col">Product</th><th scope="col">{{ report.metric }}</th></tr></thead><tbody>
+      {% for row in report.top %}<tr><td>{{ row.label }}</td><td>{{ "{:,.2f}".format(row.value) }}</td></tr>{% endfor %}
+      </tbody></table><p class="muted">Up to 10 highest-ranked products.</p>{% else %}<p>No matching products.</p>{% endif %}
+    </section>
+    <section class="report-section">
+      <h2>Monthly {{ report.metric|lower }}</h2>
+      {% if report.monthly %}<table><thead><tr><th scope="col">Observed month</th><th scope="col">{{ report.metric }}</th></tr></thead><tbody>
+      {% for row in report.monthly %}<tr><td>{{ row.label }}</td><td>{{ "{:,.2f}".format(row.value) }}</td></tr>{% endfor %}
+      </tbody></table><p class="muted">Showing {{ report.monthly|length }} of {{ report.months_total }} observed months (latest 60 at most). Missing months are not assumed to be zero.{% if report.undated %} {{ report.undated }} undated rows excluded from this table.{% endif %}</p>
+      {% else %}<p>No dated observations available for the selected view.</p>{% endif %}
+    </section>
+    <footer>Report scope: descriptive analytics for the selected rows. Returns reduce net units and net sales. Model predictions, recommendations and segmentation use the full dataset and are not included in this filtered report.</footer>
+  </main>
+  <script src="{{ url_for('static', filename='js/report.js', v='1') }}"></script>
+</body>
+</html>

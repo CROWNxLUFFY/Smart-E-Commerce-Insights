@@ -14,6 +14,8 @@ from analytics import (MAX_FILE_BYTES, DataValidationError, parse_csv,
                        recommend_products)
 from intelligence import customer_analysis, recommendation_evaluation, business_insights
 from forecasting import generate_forecast, normalize_settings
+from reporting import (EMPTY_FILTERS, FilterError, build_report, filter_config,
+                       monthly_chart, report_csv, segmentation_csv, validate_filters)
 from reliability import (ForecastCache, MANAGED, active, cleanup, client_hash, quota,
                          register, remove_dataset, valid_object)
 
@@ -81,6 +83,8 @@ def view(message=None, status=200, **context):
                     purchased_products=[], recommended_products=[], recommendation_message=None,
                     forecast_result=None, segment_meta=None, rec_eval=None, insights=None, mapping={}, quality_notes=[], revenue_available=False,
                     forecast_model=settings[0], forecast_horizon=settings[1], message=message,
+                    bi_report=None, bi_config=None, bi_error=None, monthly_chart=None, segment_total=0,
+                    customer_input=False,
                     csrf_token=session["csrf_token"], has_dataset=bool(session.get("csv_file")))
     defaults.update(context)
     return render_template("index.html", **defaults), status
@@ -92,7 +96,7 @@ def too_large(_error):
 
 
 def clear_session_dataset():
-    for key in ("csv_file", "dataset_name", "forecast_model", "forecast_horizon"):
+    for key in ("csv_file", "dataset_name", "forecast_model", "forecast_horizon", "bi_filters"):
         session.pop(key, None)
 
 
@@ -134,15 +138,26 @@ def maintenance():
         return jsonify(status="unavailable"), 503
 
 
+def nonce_chart(chart):
+    return re.sub(r"<script\b", f'<script nonce="{g.csp_nonce}"', chart)
+
+
+def csv_attachment(payload, filename):
+    return app.response_class(payload, mimetype="text/csv",
+                              headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 @app.route("/", methods=["GET", "POST"])
 def home():
     selected_customer = None
+    action = ""
     if request.method == "POST":
         token = request.form.get("csrf_token", "")
         expected = session.get("csrf_token", "")
         if not expected or not secrets.compare_digest(expected.encode(), token.encode()):
             return view("This form has expired. Please reload the page and try again.", 400)
-        if request.form.get("action") == "clear":
+        action = request.form.get("action", "")
+        if action == "clear":
             object_name = session.get("csv_file")
             if object_name and valid_object(object_name):
                 try:
@@ -185,6 +200,7 @@ def home():
             session["csv_file"] = object_name
             session["dataset_name"] = filename[:180]
             session["forecast_model"], session["forecast_horizon"] = "auto", 6
+            session.pop("bi_filters", None)
             # Refreshing the dashboard must not upload the same CSV again.
             return redirect(url_for("home", _anchor="overview"), code=303)
         if not session.get("csv_file"):
@@ -194,10 +210,11 @@ def home():
         session["forecast_model"], session["forecast_horizon"] = model, horizon
         selected_customer = request.form.get("selected_customer")
 
-    # All visitors help drive bounded maintenance; only one worker may sweep per window.
-    run_cleanup()
+    # A new visitor can load the landing page and public sample report without
+    # contacting Supabase. Actual analytics drive bounded maintenance.
     if not session.get("csv_file"):
         return view()
+    run_cleanup()
     if (limited := enforce_quota("analytics")) is not None:
         return limited
     try:
@@ -216,6 +233,44 @@ def home():
     except DataValidationError as error:
         return view(str(error), 400)
 
+    bi_config = filter_config(data)
+    try:
+        filters = validate_filters(session.get("bi_filters", EMPTY_FILTERS), bi_config)
+    except FilterError:
+        filters = dict(EMPTY_FILTERS)
+        session.pop("bi_filters", None)
+    bi_error = None
+    if action == "bi_filter":
+        try:
+            filters = validate_filters({
+                "start":request.form.get("bi_start",""),
+                "end":request.form.get("bi_end",""),
+                "product":request.form.get("bi_product","")
+            }, bi_config)
+            session["bi_filters"] = filters
+        except FilterError as error:
+            bi_error = str(error)
+    elif action == "bi_reset":
+        filters = dict(EMPTY_FILTERS)
+        session.pop("bi_filters", None)
+
+    if action == "segment_csv":
+        segments, _, _ = customer_analysis(data)
+        payload = segmentation_csv(segments)
+        if len(payload) > 3 * 1024 * 1024:
+            return view("The segmentation export is too large. Use a smaller dataset.", 413)
+        return csv_attachment(payload, "customer_segmentation.csv")
+
+    bi_report = build_report(data, bi_config, filters)
+    if action == "bi_csv":
+        return csv_attachment(report_csv(bi_report), "market_insights_report.csv")
+    if action == "bi_print":
+        return render_template("report.html", report=bi_report,
+                               filename=session.get("dataset_name", "Uploaded dataset"), sample=False)
+    trend_chart = monthly_chart(bi_report)
+    if trend_chart:
+        trend_chart = nonce_chart(trend_chart)
+    
     customers = sorted(data["CustomerID"].unique().tolist())
     if selected_customer not in customers:
         selected_customer = customers[0]
@@ -230,19 +285,21 @@ def home():
         lambda: generate_forecast(data, "Date", "Quantity", "Price", model=model, horizon=horizon))
     # Never cache a per-response nonce. Plotly's internally generated scripts need it.
     if forecast.get("chart"):
-        forecast = dict(forecast, chart=re.sub(r"<script\b", f'<script nonce="{g.csp_nonce}"', forecast["chart"]))
+        forecast = dict(forecast, chart=nonce_chart(forecast["chart"]))
     revenue = "Price" in data
-    return view(filename=session.get("dataset_name", "Uploaded dataset"),
+    return view(status=400 if bi_error else 200, filename=session.get("dataset_name", "Uploaded dataset"),
                 total_customers=len(customers), total_products=data["Product"].nunique(),
                 total_sales=sales_label((data["Quantity"] * data["Price"]).sum()) if revenue else "Price Column Missing",
                 revenue_available=revenue, transactions=len(data),
                 preview_data=original.head().to_html(index=False, classes="table", border=0, escape=True),
-                segmentation_table=segments.to_html(index=False, classes="table", border=0, escape=True),
-                customers=customers, selected_customer=selected_customer,
+                segmentation_table=segments.head(1000).to_html(index=False, classes="table", border=0, escape=True),
+                segment_total=len(segments), customer_input=len(customers)>1000,
+                customers=customers[:1000], selected_customer=selected_customer,
                 purchased_products=purchased, recommended_products=recommended,
                 recommendation_message=rec_message, forecast_result=forecast,
                 mapping=mapping, quality_notes=notes, forecast_model=model, forecast_horizon=horizon,
-                segment_meta=segment_meta, rec_eval=rec_eval, insights=insights)
+                segment_meta=segment_meta, rec_eval=rec_eval, insights=insights,
+                bi_report=bi_report, bi_config=bi_config, bi_error=bi_error, monthly_chart=trend_chart)
 
 
 if __name__ == "__main__":

@@ -28,13 +28,14 @@ document.addEventListener("DOMContentLoaded", () => {
       const currentAction = form.dataset.action;
       if (loaderText) loaderText.textContent = currentAction === "forecast" ? "Updating Forecast…" :
         currentAction === "recommend" ? "Generating Recommendations…" :
-        currentAction === "clear" ? "Deleting Dataset…" : "Analyzing Dataset…";
+        currentAction === "clear" ? "Deleting Dataset…" :
+        currentAction === "filter" ? "Updating Sales Explorer…" : "Analyzing Dataset…";
       loader?.classList.remove("hide");
       loader?.setAttribute("aria-hidden", "false");
       form.querySelectorAll("button[type=submit]").forEach(button => button.disabled = true);
       try {
         sessionStorage.setItem("market_result_section", currentAction === "forecast" ? "forecast" :
-          currentAction === "recommend" ? "recommendation" : "overview");
+          currentAction === "recommend" ? "recommendation" : currentAction === "filter" ? "explorer" : "overview");
       } catch (_) { /* storage may be disabled; form still works */ }
     });
   });

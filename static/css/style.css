@@ -1457,3 +1457,21 @@ opacity:0;
   color: inherit; background: rgba(99, 102, 241, .13);
   border-color: #6366f1; outline-offset: 2px;
 }
+
+/* Phase 3: a compact BI explorer with a clear report scope. */
+.bi-filters, .comparison-panel, .report-actions {
+  padding: 1rem; border: 1px solid rgba(148,163,184,.4);
+  background: rgba(248,250,252,.65); border-radius: .9rem;
+}
+.bi-filters .form-control, .bi-filters .form-select { min-height: 44px; }
+.bi-filters button { min-height: 44px; }
+.comparison-panel, .report-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:1rem; }
+.comparison-change { font-size: 1.6rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bi-chart { min-width:0; width:100%; overflow:hidden; }
+.bi-scroll { max-height: 360px; overflow:auto; }
+.bi-product { overflow-wrap:anywhere; }
+.report-actions form { margin:0; }
+@media(max-width:575px) {
+  .report-actions .btn { font-size:.85rem; }
+  .bi-filters { padding:.8rem; }
+}
