@@ -14,6 +14,24 @@ MANAGED = re.compile(r"managed/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 LEGACY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.csv")
 
 
+def storage_settings(environ):
+    """Fail closed on production; never fall back to the historical public bucket."""
+    if environ.get("VERCEL_ENV") == "production":
+        url = environ.get("MI_SUPABASE_URL")
+        key = environ.get("MI_SUPABASE_KEY")
+        bucket = environ.get("DATASET_BUCKET")
+        if not url or not key or not key.startswith("sb_secret_") or not bucket or bucket == "datasets":
+            raise RuntimeError("Production requires a dedicated private bucket and server-only Supabase configuration.")
+        return url, key, bucket
+    return environ.get("SUPABASE_URL"), environ.get("SUPABASE_KEY"), environ.get("DATASET_BUCKET", "datasets")
+
+
+def require_private_bucket(client, bucket):
+    """Verify the actual Storage configuration before accepting new data."""
+    if client.storage.get_bucket(bucket).public is not False:
+        raise RuntimeError("Dataset bucket must be private.")
+
+
 def valid_object(name):
     return isinstance(name, str) and bool(MANAGED.fullmatch(name) or LEGACY.fullmatch(name))
 
@@ -57,16 +75,16 @@ def active(client, name):
     return bool(rows and datetime.fromisoformat(rows[0]["expires_at"]) > now())
 
 
-def remove_dataset(client, name):
+def remove_dataset(client, name, bucket="datasets"):
     if not valid_object(name):
         raise ValueError("invalid dataset object")
     # Delete bytes through Storage API, never by deleting storage.objects rows.
-    client.storage.from_("datasets").remove([name])
+    client.storage.from_(bucket).remove([name])
     if MANAGED.fullmatch(name):
         client.table("mi_datasets").delete().eq("object_name", name).execute()
 
 
-def cleanup(client):
+def cleanup(client, bucket="datasets"):
     """Distributed 10-minute lease; clean a small bounded batch per active visit."""
     allowed, _ = quota(client, hashlib.sha256(b"market-insights-cleanup-v1").hexdigest(), "cleanup")
     if not allowed:
@@ -75,7 +93,7 @@ def cleanup(client):
             .lte("expires_at", now().isoformat()).order("expires_at").limit(25).execute().data)
     names = [row["object_name"] for row in rows if MANAGED.fullmatch(row["object_name"])]
     if names:
-        client.storage.from_("datasets").remove(names)
+        client.storage.from_(bucket).remove(names)
         client.table("mi_datasets").delete().in_("object_name", names).execute()
     client.table("mi_rate_limits").delete().lt("window_start", (now() - timedelta(days=2)).isoformat()).execute()
     return len(names)

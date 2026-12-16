@@ -27,7 +27,7 @@ The analysis is based on the uploaded dataset, not an external generative AI mod
 3. Upload the CSV, review Data Quality, and explore the dashboard.
 4. Apply Sales Explorer filters or try the model and forecast-horizon selectors. Exports can be opened in Excel, Power BI or another spreadsheet tool.
 
-[Read-only example report](static/datasets/sample-report.html) is generated from the synthetic seasonal dataset; when served with the app it does not require a database query. The main live URL remains on its original version until the upgraded branch is merged and deployed.
+[Read-only example report](static/datasets/sample-report.html) is generated from the synthetic seasonal dataset; when served with the app it does not require a database query. The live URL serves the most recent successfully released production deployment.
 
 ## Architecture
 
@@ -103,7 +103,9 @@ Configure a dedicated development Supabase project with a **private** `datasets`
 | SUPABASE_URL | Development Supabase project URL |
 | SUPABASE_KEY | Server-only secret key with Storage and registry access |
 | FLASK_SECRET_KEY | Long random session-signing secret (at least 32 characters) |
-| CRON_SECRET | Optional separate maintenance authorization secret (at least 32 characters) |
+| CRON_SECRET | Separate maintenance authorization secret (at least 32 characters); required for production scheduled cleanup |
+| MI_SUPABASE_URL / MI_SUPABASE_KEY | Dedicated production URL and server-only secret; separate from legacy configuration |
+| DATASET_BUCKET | Production private bucket; defaults to datasets only in preview/local development |
 
 Generate a random Flask key locally with `python -c "import secrets; print(secrets.token_hex(32))"`. Set it as an environment variable (not in source code). On PowerShell use `$env:VARIABLE_NAME = "value"`; on Bash use `export VARIABLE_NAME="value"`.
 
@@ -142,7 +144,7 @@ docs/                  Technical and interview notes
 
 ## Deployment and limitations
 
-Vercel's preview environment uses a separate Supabase project; production remains untouched until final approval. The demo uses no authentication accounts or paid service. Actual uploads require an active Supabase project and are private, session-owned and subject to expiration, quotas and validation. New data expires after 24 hours; deletion is activity-driven unless a scheduler is configured. Free-tier quotas and inactivity pausing still apply. Never upload sensitive or real customer information to the public demonstration.
+Vercel's preview environment uses a separate Supabase project. Follow the [release checklist](docs/phase5-release-and-interview.md) before promoting the upgraded app; production uses a dedicated private bucket, separate from legacy public storage. The demo uses no authentication accounts or paid service. Actual uploads require an active Supabase project and are private, session-owned and subject to expiration, quotas and validation. New data expires after 24 hours; deletion is best-effort through active visits and the authenticated daily production cleanup schedule. Free-tier quotas and inactivity pausing still apply. Never upload sensitive or real customer information to the public demonstration.
 
 Forecast metrics and basket reconstruction are historical validation, not guaranteed future accuracy. Segment tiers, anomaly flags and inactivity measures are descriptive and not customer lifetime value/churn prediction. Results depend on dataset quality and representativeness.
 
@@ -154,3 +156,4 @@ Forecast metrics and basket reconstruction are historical validation, not guaran
 - [Business intelligence and reporting](docs/phase3-bi-dashboard.md)
 - [Performance and quality improvements](docs/phase4-polish.md)
 - [Synthetic sample datasets](docs/sample-datasets.md)
+- [Release checklist and interview guide](docs/phase5-release-and-interview.md)

@@ -94,6 +94,7 @@ class UploadTests(unittest.TestCase):
         from unittest.mock import MagicMock
         self.bucket = MagicMock()
         self.bucket.from_.return_value = self.bucket
+        self.bucket.get_bucket.return_value.public = False
         self.bucket.download.return_value = sample().to_csv(index=False).encode()
         with patch.dict(os.environ, {"FLASK_SECRET_KEY": secrets.token_hex(32)}), patch("supabase.create_client", return_value=SimpleNamespace(storage=self.bucket)):
             import app
@@ -135,6 +136,25 @@ class UploadTests(unittest.TestCase):
             client.get("/")
             self.bucket.upload.assert_called_once()
 
+    def test_public_bucket_blocks_upload(self):
+        self.bucket.get_bucket.return_value.public = True
+        with self.app.test_client() as client:
+            token = self.token(client)
+            result = client.post("/", data={"csrf_token":token,"csv_file":(io.BytesIO(sample().to_csv(index=False).encode()),"demo.csv")})
+            self.assertEqual(result.status_code,503)
+            self.bucket.upload.assert_not_called()
+
+    def test_production_bucket_routing(self):
+        with patch.object(self.app_module, "DATASET_BUCKET", "market-insights-managed"):
+            with self.app.test_client() as client:
+                token = self.token(client)
+                result = client.post("/", data={"csrf_token":token,"csv_file":(io.BytesIO(sample().to_csv(index=False).encode()),"demo.csv")})
+                self.assertEqual(result.status_code,303)
+                self.bucket.get_bucket.assert_called_once_with("market-insights-managed")
+                self.bucket.from_.assert_called_with("market-insights-managed")
+                self.assertEqual(client.get("/").status_code,200)
+                self.bucket.from_.assert_called_with("market-insights-managed")
+
     def test_storage_error_is_actionable(self):
         self.bucket.upload.side_effect = RuntimeError("secret internal detail")
         with self.app.test_client() as client:
@@ -173,7 +193,7 @@ class UploadTests(unittest.TestCase):
             with patch.object(self.app_module, "remove_dataset") as remove:
                 res = client.post("/", data={"csrf_token":token,"action":"clear","object_name":"other.csv"})
                 self.assertEqual(res.status_code,303)
-                remove.assert_called_once_with(self.app_module.supabase, name)
+                remove.assert_called_once_with(self.app_module.supabase, name, self.app_module.DATASET_BUCKET)
             with client.session_transaction() as sess:
                 self.assertNotIn("csv_file", sess)
 

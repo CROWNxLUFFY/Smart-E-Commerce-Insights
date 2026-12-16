@@ -2,13 +2,41 @@ import unittest
 from unittest.mock import MagicMock, patch
 from datetime import timedelta
 from types import SimpleNamespace
-from reliability import ForecastCache, active, client_hash, cleanup, now, quota, remove_dataset, valid_object
+from reliability import ForecastCache, active, client_hash, cleanup, now, quota, remove_dataset, require_private_bucket, storage_settings, valid_object
 
 NAME = "managed/00000000-0000-0000-0000-000000000001.csv"
 LEGACY = "00000000-0000-0000-0000-000000000002.csv"
 
 
 class ReliabilityTests(unittest.TestCase):
+    def test_production_refuses_legacy_or_missing_configuration(self):
+        base = {"VERCEL_ENV":"production", "SUPABASE_URL":"legacy", "SUPABASE_KEY":"legacy"}
+        for config in [base, {**base,"MI_SUPABASE_URL":"server","MI_SUPABASE_KEY":"sb_secret_mock","DATASET_BUCKET":"datasets"},
+                       {**base,"MI_SUPABASE_URL":"server","MI_SUPABASE_KEY":"sb_publishable_mock","DATASET_BUCKET":"private"}]:
+            with self.subTest(config=config), self.assertRaises(RuntimeError):
+                storage_settings(config)
+        ready = {**base, "MI_SUPABASE_URL":"server","MI_SUPABASE_KEY":"sb_secret_mock","DATASET_BUCKET":"private"}
+        self.assertEqual(storage_settings(ready), ("server","sb_secret_mock","private"))
+        self.assertEqual(storage_settings({"VERCEL_ENV":"preview","SUPABASE_URL":"preview","SUPABASE_KEY":"preview"}), ("preview","preview","datasets"))
+
+    def test_private_bucket_guard(self):
+        client = MagicMock()
+        client.storage.get_bucket.return_value.public = True
+        with self.assertRaises(RuntimeError):
+            require_private_bucket(client, "private")
+        client.storage.get_bucket.return_value.public = False
+        require_private_bucket(client, "private")
+        client.storage.get_bucket.assert_called_with("private")
+
+    def test_custom_bucket_used_in_cleanup_and_removal(self):
+        client = MagicMock()
+        client.rpc.return_value.execute.return_value.data = {"allowed":True,"retry_after":600}
+        client.table.return_value.select.return_value.lte.return_value.order.return_value.limit.return_value.execute.return_value.data = [{"object_name":NAME}]
+        self.assertEqual(cleanup(client,"private"),1)
+        client.storage.from_.assert_called_with("private")
+        remove_dataset(client, NAME, "private")
+        client.storage.from_.assert_called_with("private")
+
     def test_cache_hits_and_eviction(self):
         cache = ForecastCache(max_entries=1)
         compute = MagicMock(return_value={"chart":"chart"})

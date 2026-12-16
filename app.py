@@ -20,7 +20,7 @@ from forecasting import generate_forecast, normalize_settings
 from reporting import (EMPTY_FILTERS, FilterError, build_report, filter_config,
                        monthly_chart, report_csv, segmentation_csv, validate_filters)
 from reliability import (AnalyticsCache, MANAGED, active, cleanup, client_hash, quota,
-                         register, remove_dataset, valid_object)
+                         register, remove_dataset, require_private_bucket, storage_settings, valid_object)
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
@@ -30,7 +30,8 @@ app.config.update(MAX_CONTENT_LENGTH=MAX_FILE_BYTES + 128 * 1024,
                   SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   SESSION_COOKIE_SECURE=bool(os.environ.get("VERCEL")))
 
-supabase = create_client(os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_KEY"))
+supabase_url, supabase_key, DATASET_BUCKET = storage_settings(os.environ)
+supabase = create_client(supabase_url, supabase_key)
 analytics_cache = AnalyticsCache()
 cleanup_lock = threading.Lock()
 next_cleanup_check = 0.0
@@ -122,20 +123,20 @@ def run_cleanup():
             return
         next_cleanup_check = time.monotonic() + 60
     try:
-        cleanup(supabase)
+        cleanup(supabase, DATASET_BUCKET)
     except Exception as error:
         app.logger.warning("dataset_cleanup_failed: %s", type(error).__name__)
 
 
 @app.get("/api/maintenance")
 def maintenance():
-    """Ready for an authenticated scheduler when production is approved."""
+    """Authenticated daily production cleanup; also available for manual maintenance."""
     secret = os.environ.get("CRON_SECRET") or ""
     header = request.headers.get("Authorization", "")
     if len(secret) < 32 or not secrets.compare_digest(header.encode(), f"Bearer {secret}".encode()):
         return jsonify(status="unauthorized"), 401
     try:
-        return jsonify(status="ok", removed=cleanup(supabase))
+        return jsonify(status="ok", removed=cleanup(supabase, DATASET_BUCKET))
     except Exception as error:
         app.logger.warning("scheduled_cleanup_failed: %s", type(error).__name__)
         return jsonify(status="unavailable"), 503
@@ -179,7 +180,7 @@ def home():
             object_name = session.get("csv_file")
             if object_name and valid_object(object_name):
                 try:
-                    remove_dataset(supabase, object_name)
+                    remove_dataset(supabase, object_name, DATASET_BUCKET)
                 except Exception as error:
                     app.logger.warning("dataset_remove_failed: %s", type(error).__name__)
                     return view("Could not delete the dataset. Please retry; your dataset has not been cleared.", 503)
@@ -201,8 +202,9 @@ def home():
                 return view(str(error), 400)
             object_name = f"managed/{uuid.uuid4()}.csv"
             try:
+                require_private_bucket(supabase, DATASET_BUCKET)
                 register(supabase, object_name)
-                supabase.storage.from_("datasets").upload(
+                supabase.storage.from_(DATASET_BUCKET).upload(
                     object_name, content, {"content-type": "text/csv"})
             except Exception as error:
                 app.logger.warning("dataset_upload_failed: %s", type(error).__name__)
@@ -211,7 +213,7 @@ def home():
             previous = session.get("csv_file")
             if isinstance(previous, str) and MANAGED.fullmatch(previous):
                 try:
-                    remove_dataset(supabase, previous)
+                    remove_dataset(supabase, previous, DATASET_BUCKET)
                 except Exception as error:
                     app.logger.warning("previous_dataset_remove_failed: %s", type(error).__name__)
                 analytics_cache.invalidate(previous)
@@ -243,7 +245,7 @@ def home():
             analytics_cache.invalidate(object_id)
             clear_session_dataset()
             return view("Your dataset has expired or was removed. Please upload it again.")
-        content = supabase.storage.from_("datasets").download(object_id)
+        content = supabase.storage.from_(DATASET_BUCKET).download(object_id)
     except Exception as error:
         app.logger.warning("dataset_read_failed: %s", type(error).__name__)
         return view("Your saved dataset is unavailable. Upload the CSV again or try shortly.", 503)

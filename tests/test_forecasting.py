@@ -94,6 +94,9 @@ class FakeBucket:
         return self.data[name]
     def from_(self, name):
         return self
+    def get_bucket(self, name):
+        from types import SimpleNamespace
+        return SimpleNamespace(public=False)
 
 
 class FlaskTests(unittest.TestCase):
