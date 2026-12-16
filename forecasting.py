@@ -125,7 +125,7 @@ def _chart(history, predicted, lower, upper, model):
                       xaxis_title="Month", yaxis_title="Sales (dataset currency)",
                       paper_bgcolor="rgba(0,0,0,0)", margin=dict(l=55, r=20, t=25, b=55))
     return fig.to_html(full_html=False, include_plotlyjs="cdn",
-                       config={"responsive": True, "displaylogo": False})
+                       config={"responsive": True, "displaylogo": False, "modeBarButtonsToRemove": ["sendDataToCloud", "lasso2d", "select2d"]})
 
 
 def generate_forecast(df, date_col, quantity_col, price_col, model="auto", horizon=6):

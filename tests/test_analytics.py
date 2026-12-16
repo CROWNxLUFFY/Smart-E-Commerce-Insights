@@ -1,0 +1,148 @@
+import io
+import os
+import pathlib
+import secrets
+import sys
+import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+
+import pandas as pd
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from analytics import DataValidationError, parse_csv, recommend_products, segment_customers, MAX_FILE_BYTES
+
+
+def sample():
+    rows = [("001", "Keyboard", 1, 100, "2024-01-01")]
+    for c in range(2, 11):
+        rows += [(str(c), "Keyboard", 1, 100, "2024-01-01"),
+                 (str(c), "Mouse", 1, 50, "2024-01-01")]
+    rows += [("11", "Monitor", 2, 300, "2024-01-01")]
+    return pd.DataFrame(rows, columns=["CustomerID", "Product", "Quantity", "Price", "Date"])
+
+
+class AnalyticsTests(unittest.TestCase):
+    def test_ranked_association(self):
+        purchased, recs, message = recommend_products(sample(), "001")
+        self.assertEqual(purchased, ["Keyboard"])
+        self.assertEqual(recs[0]["product"], "Mouse")
+        self.assertEqual(recs[0]["method"], "Association rule")
+        self.assertAlmostEqual(recs[0]["confidence"], .9)
+        self.assertIsNone(message)
+        self.assertNotIn("Keyboard", [x["product"] for x in recs])
+
+    def test_popular_fallback(self):
+        _, recs, _ = recommend_products(sample(), "11")
+        self.assertTrue(recs)
+        self.assertEqual(recs[0]["method"], "Popular product")
+        self.assertIsNone(recs[0]["confidence"])
+
+    def test_all_catalog_no_fake_recommendation(self):
+        frame = pd.DataFrame({"CustomerID":["a","a"],"Product":["x","y"],"Quantity":[1,1]})
+        purchased, recs, message = recommend_products(frame,"a")
+        self.assertEqual(purchased, ["x","y"])
+        self.assertEqual(recs, [])
+        self.assertIn("every product",message)
+
+    def test_low_evidence_label(self):
+        frame = pd.DataFrame({"CustomerID":["a","b","b","c","c","d"],"Product":["x","x","y","x","z","z"],"Quantity":[1]*6})
+        _, recs, _ = recommend_products(frame,"a")
+        self.assertEqual(recs[0]["tier"],1)
+        self.assertIn("limited evidence", recs[0]["method"])
+
+    def test_returned_item_is_not_positive_purchase(self):
+        frame = pd.DataFrame({"CustomerID":["a","a","b"],"Product":["x","x","y"],"Quantity":[1,-1,1]})
+        purchased, recs, _ = recommend_products(frame,"a")
+        self.assertEqual(purchased, [])
+        self.assertEqual(recs[0]["product"],"y")
+
+    def test_column_detection_and_ids(self):
+        frame, _, mapping, _ = parse_csv(b"customer_id,product_name,qty,Unit Price,Order Date\n001,Mouse,2,100,2024-01-01\n")
+        self.assertEqual(frame["CustomerID"].iloc[0],"001")
+        self.assertEqual(mapping["Price"],"Unit Price")
+
+    def test_missing_fields_and_invalid_number(self):
+        for content in (b"CustomerID,Product\n0,x", b"CustomerID,Product,Quantity\n0,x,NaN",
+                        b"CustomerID,Product,Quantity,Price\n0,x,1,-5", b"CustomerID,Product,Quantity\n,x,1"):
+            with self.subTest(content=content), self.assertRaises(DataValidationError):
+                parse_csv(content)
+
+    def test_total_amount_is_not_unit_price(self):
+        _, _, mapping, notes = parse_csv(b"CustomerID,Product,Quantity,Total Amount\n0,x,2,10\n")
+        self.assertNotIn("Price", mapping)
+        self.assertTrue(notes)
+
+    def test_file_size_rejected(self):
+        with self.assertRaises(DataValidationError):
+            parse_csv(b"a" * (MAX_FILE_BYTES + 1))
+
+    def test_scaled_revenue_segmentation(self):
+        frame = sample()
+        result = segment_customers(frame)
+        self.assertEqual(len(result),11)
+        self.assertAlmostEqual(result.loc[result.CustomerID=="11","Revenue"].iloc[0],600)
+        self.assertTrue(result.Segment.notna().all())
+
+    def test_identical_customers_single_segment(self):
+        frame = pd.DataFrame({"CustomerID":["a","b"],"Product":["x","x"],"Quantity":[1,1]})
+        self.assertEqual(segment_customers(frame).Segment.tolist(), ["Single segment", "Single segment"])
+
+
+class UploadTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import MagicMock
+        self.bucket = MagicMock()
+        self.bucket.from_.return_value = self.bucket
+        self.bucket.download.return_value = sample().to_csv(index=False).encode()
+        with patch.dict(os.environ, {"FLASK_SECRET_KEY": secrets.token_hex(32)}), patch("supabase.create_client", return_value=SimpleNamespace(storage=self.bucket)):
+            import app
+        self.app_module = app
+        self.patcher = patch.object(app, "supabase", SimpleNamespace(storage=self.bucket))
+        self.patcher.start()
+        self.addCleanup(self.patcher.stop)
+        self.app = app.app
+        self.app.config.update(TESTING=True)
+
+    def token(self, client):
+        client.get("/")
+        with client.session_transaction() as sess: return sess["csrf_token"]
+
+    def test_csrf_and_invalid_upload_not_stored(self):
+        with self.app.test_client() as client:
+            token = self.token(client)
+            result = client.post("/", data={"csv_file":(io.BytesIO(b"invalid"),"bad.csv")})
+            self.assertEqual(result.status_code,400)
+            result = client.post("/", data={"csrf_token":token,"csv_file":(io.BytesIO(b"invalid"),"bad.csv")})
+            self.assertEqual(result.status_code,400)
+            self.bucket.upload.assert_not_called()
+
+    def test_uppercase_csv_and_redirect_refresh(self):
+        with self.app.test_client() as client:
+            token = self.token(client)
+            result = client.post("/",data={"csrf_token":token,"csv_file":(io.BytesIO(sample().to_csv(index=False).encode()),"DEMO.CSV")})
+            self.assertEqual(result.status_code,303)
+            result = client.get("/")
+            self.assertEqual(result.status_code,200)
+            self.assertIn(b"Mouse", result.data)
+            self.assertIn(b"Association rule", result.data)
+            client.get("/")
+            self.bucket.upload.assert_called_once()
+
+    def test_storage_error_is_actionable(self):
+        self.bucket.upload.side_effect = RuntimeError("secret internal detail")
+        with self.app.test_client() as client:
+            token = self.token(client)
+            result = client.post("/",data={"csrf_token":token,"csv_file":(io.BytesIO(sample().to_csv(index=False).encode()),"demo.csv")})
+            self.assertEqual(result.status_code,503)
+            self.assertIn(b"storage service",result.data)
+            self.assertNotIn(b"secret internal detail",result.data)
+
+    def test_health_and_security_headers(self):
+        response = self.app.test_client().get("/healthz")
+        self.assertEqual(response.json, {"status":"ok","check":"application"})
+        self.assertEqual(response.headers["X-Content-Type-Options"],"nosniff")
+        self.assertEqual(response.headers["Cache-Control"],"no-store")
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,195 +1,103 @@
-document.addEventListener("DOMContentLoaded",function(){
+document.addEventListener("DOMContentLoaded", () => {
+  const loader = document.getElementById("loader");
+  const loaderText = document.getElementById("loaderText");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const behavior = reducedMotion ? "auto" : "smooth";
 
-const loader=document.getElementById("loader");
+  const resetLoader = () => {
+    loader?.classList.add("hide");
+    loader?.setAttribute("aria-hidden", "true");
+    document.querySelectorAll("form[data-action]").forEach(form => {
+      delete form.dataset.submitting;
+      form.removeAttribute("aria-busy");
+      form.querySelectorAll("button[type=submit]").forEach(button => button.disabled = false);
+    });
+  };
+  resetLoader();
+  window.addEventListener("pageshow", resetLoader);
 
-window.addEventListener("load",()=>{
-
-setTimeout(()=>{
-
-loader.classList.add("hide");
-
-},700);
-
-});
-
-const uploadForm=document.querySelector("form[enctype='multipart/form-data']");
-const forecastForm=document.querySelector("[data-forecast-form]");
-if(forecastForm){
-  forecastForm.addEventListener("submit",()=>{
-    loader.classList.remove("hide");
+  document.querySelectorAll("form[data-action]").forEach(form => {
+    form.addEventListener("submit", event => {
+      if (form.dataset.submitting) { event.preventDefault(); return; }
+      form.dataset.submitting = "true";
+      form.setAttribute("aria-busy", "true");
+      const currentAction = form.dataset.action;
+      if (loaderText) loaderText.textContent = currentAction === "forecast" ? "Updating Forecast…" :
+        currentAction === "recommend" ? "Generating Recommendations…" : "Analyzing Dataset…";
+      loader?.classList.remove("hide");
+      loader?.setAttribute("aria-hidden", "false");
+      form.querySelectorAll("button[type=submit]").forEach(button => button.disabled = true);
+      try {
+        sessionStorage.setItem("market_result_section", currentAction === "forecast" ? "forecast" :
+          currentAction === "recommend" ? "recommendation" : "overview");
+      } catch (_) { /* storage may be disabled; form still works */ }
+    });
   });
-}
-
-if(uploadForm){
-
-uploadForm.addEventListener("submit",()=>{
-
-loader.classList.remove("hide");
-
-});
-
-}
-
-if(forecastForm && sessionStorage.getItem("market_forecast_update")==="1"){
-  sessionStorage.removeItem("market_forecast_update");
-  document.getElementById("forecast")?.scrollIntoView();
-}
-if(forecastForm){forecastForm.addEventListener("submit",()=>sessionStorage.setItem("market_forecast_update","1"));}
-
-const links=document.querySelectorAll('a[href^="#"]');
-
-links.forEach(link=>{
-
-link.addEventListener("click",function(e){
-
-e.preventDefault();
-
-const href=this.getAttribute("href");
-if(href==="#"){ window.scrollTo({top:0,behavior:"smooth"}); return; }
-const target=document.getElementById(href.slice(1));
-
-if(target){
-
-target.scrollIntoView({
-
-behavior:"smooth"
-
-});
-
-}
-
-});
-
-});
-
-const sections=document.querySelectorAll("section");
-
-const navLinks=document.querySelectorAll(".nav-link");
-
-window.addEventListener("scroll",()=>{
-
-let current="";
-
-sections.forEach(section=>{
-
-const top=section.offsetTop-120;
-
-if(window.scrollY>=top){
-
-current=section.id;
-
-}
-
-});
-
-navLinks.forEach(link=>{
-
-link.classList.remove("active");
-
-if(link.getAttribute("href")==="#"+current){
-
-link.classList.add("active");
-
-}
-
-});
-
-});
-
-const observer=new IntersectionObserver(entries=>{
-
-entries.forEach(entry=>{
-
-if(entry.isIntersecting){
-
-entry.target.style.opacity="1";
-
-entry.target.style.transform="translateY(0)";
-
-}
-
-});
-
-},{threshold:.15});
-
-document.querySelectorAll(".glass-card,.dashboard-card").forEach(card=>{
-
-card.style.opacity="0";
-
-card.style.transform="translateY(50px)";
-
-card.style.transition=".8s";
-
-observer.observe(card);
-
-});
-
-document.querySelectorAll(".btn").forEach(button=>{
-
-button.addEventListener("click",function(e){
-
-const ripple=document.createElement("span");
-
-const rect=this.getBoundingClientRect();
-
-const size=Math.max(rect.width,rect.height);
-
-ripple.style.width=size+"px";
-
-ripple.style.height=size+"px";
-
-ripple.style.left=e.clientX-rect.left-size/2+"px";
-
-ripple.style.top=e.clientY-rect.top-size/2+"px";
-
-ripple.className="ripple";
-
-this.appendChild(ripple);
-
-setTimeout(()=>{
-
-ripple.remove();
-
-},600);
-
-});
-
-});
-
-const back=document.getElementById("backToTop");
-
-window.addEventListener("scroll",()=>{
-
-if(window.scrollY>400){
-
-back.classList.add("show");
-
-}else{
-
-back.classList.remove("show");
-
-}
-
-const winScroll=document.body.scrollTop||document.documentElement.scrollTop;
-
-const height=document.documentElement.scrollHeight-document.documentElement.clientHeight;
-
-const scrolled=(winScroll/height)*100;
-
-document.getElementById("progressBar").style.width=scrolled+"%";
-
-});
-
-back.addEventListener("click",()=>{
-
-window.scrollTo({
-
-top:0,
-
-behavior:"smooth"
-
-});
-
-});
-
+  try {
+    const id = sessionStorage.getItem("market_result_section");
+    sessionStorage.removeItem("market_result_section");
+    if (id && document.getElementById(id)) {
+      requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({behavior: "auto"}));
+    }
+  } catch (_) { /* optional UX enhancement */ }
+
+  document.querySelectorAll('a[href^="#"]').forEach(link => {
+    link.addEventListener("click", event => {
+      const href = link.getAttribute("href");
+      if (href === "#") {
+        event.preventDefault(); window.scrollTo({top: 0, behavior});
+        return;
+      }
+      const target = document.getElementById(href.slice(1));
+      if (!target) return;
+      event.preventDefault();
+      target.scrollIntoView({behavior});
+      const menu = document.getElementById("navbarNav");
+      if (menu?.classList.contains("show") && window.bootstrap?.Collapse) {
+        window.bootstrap.Collapse.getOrCreateInstance(menu).hide();
+      }
+    });
+  });
+
+  const navLinks = [...document.querySelectorAll(".nav-link[href^='#']")];
+  const sections = navLinks.map(link => document.getElementById(link.getAttribute("href").slice(1))).filter(Boolean);
+  const back = document.getElementById("backToTop");
+  const progress = document.getElementById("progressBar");
+  let ticking = false;
+  const updateScroll = () => {
+    const y = window.scrollY;
+    let current = sections[0]?.id;
+    sections.forEach(section => { if (section.getBoundingClientRect().top <= 180) current = section.id; });
+    navLinks.forEach(link => {
+      const active = link.getAttribute("href") === "#" + current;
+      link.classList.toggle("active", active);
+      if (active) link.setAttribute("aria-current", "location"); else link.removeAttribute("aria-current");
+    });
+    back?.classList.toggle("show", y > 400);
+    const height = document.documentElement.scrollHeight - document.documentElement.clientHeight;
+    if (progress) progress.style.width = (height > 0 ? Math.min(100, 100 * y / height) : 0) + "%";
+    ticking = false;
+  };
+  window.addEventListener("scroll", () => {
+    if (!ticking) { ticking = true; requestAnimationFrame(updateScroll); }
+  }, {passive: true});
+  updateScroll();
+  back?.addEventListener("click", () => window.scrollTo({top: 0, behavior}));
+
+  const segmentSearch = document.getElementById("segmentSearch");
+  const rows = [...document.querySelectorAll(".segmentation-scroll tbody tr")];
+  const resultCount = document.getElementById("segmentCount");
+  const filterSegments = () => {
+    const query = segmentSearch?.value.trim().toLowerCase() || "";
+    let matches = 0;
+    rows.forEach(row => { const visible = row.textContent.toLowerCase().includes(query); row.hidden = !visible; if (visible) matches++; });
+    if (resultCount) resultCount.textContent = matches + " of " + rows.length + " customers";
+  };
+  if (segmentSearch) { segmentSearch.addEventListener("input", filterSegments); filterSegments(); }
+
+  // The dataset picker is a progressive enhancement: server validation remains authoritative.
+  document.getElementById("csvFile")?.addEventListener("change", event => {
+    const file = event.target.files[0];
+    event.target.setCustomValidity(file && file.size > 3 * 1024 * 1024 ? "Select a CSV no larger than 3 MB." : "");
+  });
 });

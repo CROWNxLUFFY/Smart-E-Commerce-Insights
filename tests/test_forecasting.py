@@ -91,37 +91,47 @@ class FlaskTests(unittest.TestCase):
             "supabase.create_client", return_value=SimpleNamespace(storage=cls.bucket)
         ):
             import app
+        cls.storage_patch = patch.object(app, "supabase", SimpleNamespace(storage=cls.bucket))
+        cls.storage_patch.start()
+        cls.addClassCleanup(cls.storage_patch.stop)
         app.app.config.update(TESTING=True)
         cls.app = app.app
+
+    def csrf(self, client):
+        client.get("/")
+        with client.session_transaction() as sess:
+            return sess["csrf_token"]
 
     def test_full_user_flow(self):
         with self.app.test_client() as client:
             resp = client.get("/")
             self.assertEqual(resp.status_code, 200)
+            token = self.csrf(client)
             csv = seasonal_data(36).to_csv(index=False).encode()
-            resp = client.post("/", data={"csv_file":(io.BytesIO(csv), "seasonal.csv")})
+            resp = client.post("/", data={"csv_file":(io.BytesIO(csv), "seasonal.csv"),"csrf_token":token}, follow_redirects=True)
             self.assertEqual(resp.status_code, 200)
             self.assertIn(b"Update Forecast", resp.data)
             self.assertIn(b"Forecast duration", resp.data)
             self.assertIn(b"Historical model validation", resp.data)
             self.assertIn(b"AI Customer Segmentation", resp.data)
-            resp = client.post("/", data={"forecast_action":"1","forecast_model":"sarima","forecast_horizon":"3"})
+            resp = client.post("/", data={"forecast_action":"1","forecast_model":"sarima","forecast_horizon":"3","csrf_token":token})
             self.assertEqual(resp.status_code, 200)
             self.assertIn("SARIMA · 3 months".encode(), resp.data)
             self.assertIn(b"AI Customer Segmentation", resp.data)
-            resp = client.post("/", data={"selected_customer":"C1","forecast_model":"arima","forecast_horizon":"6"})
+            resp = client.post("/", data={"selected_customer":"C1","forecast_model":"arima","forecast_horizon":"6","csrf_token":token})
             self.assertEqual(resp.status_code, 200)
             self.assertIn(b"Selected Customer", resp.data)
             self.assertIn("ARIMA · 6 months".encode(), resp.data)
 
     def test_missing_price(self):
         with self.app.test_client() as client:
+            token = self.csrf(client)
             data = seasonal_data(12).drop(columns="Price").to_csv(index=False).encode()
-            resp = client.post("/", data={"csv_file":(io.BytesIO(data),"missing.csv")})
+            resp = client.post("/", data={"csv_file":(io.BytesIO(data),"missing.csv"),"csrf_token":token}, follow_redirects=True)
             self.assertEqual(resp.status_code, 200)
             self.assertIn(b"Price Column Missing", resp.data)
             self.assertIn(b"Forecasting requires a date, quantity and unit-price column.", resp.data)
-            resp = client.post("/", data={"forecast_action":"1","forecast_model":"auto"})
+            resp = client.post("/", data={"forecast_action":"1","forecast_model":"auto","csrf_token":token})
             self.assertEqual(resp.status_code, 200)
             self.assertIn(b"Forecasting requires", resp.data)
 

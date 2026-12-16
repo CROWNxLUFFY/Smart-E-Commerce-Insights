@@ -1,463 +1,145 @@
-from flask import Flask, render_template, request, session
-import pandas as pd
-from sklearn.cluster import KMeans
-from mlxtend.frequent_patterns import apriori, association_rules
-from forecasting import generate_forecast, normalize_settings
+"""Flask entry point for Market Insights AI, with private dataset storage."""
 import os
+import secrets
 import uuid
-from io import BytesIO
+
+from flask import Flask, jsonify, redirect, render_template, request, session, url_for
 from supabase import create_client
+from werkzeug.exceptions import RequestEntityTooLarge
+
+from analytics import (MAX_FILE_BYTES, DataValidationError, parse_csv,
+                       recommend_products, segment_customers)
+from forecasting import generate_forecast, normalize_settings
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 if not app.secret_key or len(app.secret_key) < 32:
     raise RuntimeError("FLASK_SECRET_KEY must be configured with at least 32 characters.")
-SUPABASE_URL = os.environ.get("SUPABASE_URL")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
+app.config.update(MAX_CONTENT_LENGTH=MAX_FILE_BYTES + 128 * 1024,
+                  SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  SESSION_COOKIE_SECURE=bool(os.environ.get("VERCEL")))
 
-supabase = create_client(
-    SUPABASE_URL,
-    SUPABASE_KEY
-)
+supabase = create_client(os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_KEY"))
 
-# Auto Detect Columns
-def detect_column(columns, keywords):
-    for col in columns:
-        for key in keywords:
-            if key in col.lower():
-                return col
-    return None
 
-# Dynamic Labels
-def get_dynamic_labels(k):
-    label_sets = {
-        2: ["Low Value", "High Value"],
-        3: ["Low Value", "Medium Value", "High Value"],
-        4: ["Very Low","Low","High","Very High"],
-        5: ["Very Low","Low","Medium","High","Very High"]
-    }
+@app.after_request
+def protect_response(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
-    return label_sets.get(
-        k,
-        [f"Segment {i+1}" for i in range(k)]
-    )
+
+@app.get("/healthz")
+def health():
+    # This is a process liveness check, not a database readiness claim.
+    return jsonify(status="ok", check="application")
+
+
+def sales_label(amount):
+    if abs(amount) >= 10_000_000:
+        return f"{amount / 10_000_000:,.2f} Cr"
+    if abs(amount) >= 100_000:
+        return f"{amount / 100_000:,.2f} L"
+    if abs(amount) >= 1_000:
+        return f"{amount / 1_000:,.2f} K"
+    return f"{amount:,.2f}"
+
+
+def view(message=None, status=200, **context):
+    if "csrf_token" not in session:
+        session["csrf_token"] = secrets.token_urlsafe(32)
+    settings = normalize_settings(session.get("forecast_model", "auto"), session.get("forecast_horizon", 6))
+    defaults = dict(filename=None, total_customers=None, total_products=None,
+                    total_sales=None, transactions=None, preview_data=None,
+                    segmentation_table=None, customers=[], selected_customer=None,
+                    purchased_products=[], recommended_products=[], recommendation_message=None,
+                    forecast_result=None, mapping={}, quality_notes=[], revenue_available=False,
+                    forecast_model=settings[0], forecast_horizon=settings[1], message=message,
+                    csrf_token=session["csrf_token"])
+    defaults.update(context)
+    return render_template("index.html", **defaults), status
+
+
+@app.errorhandler(RequestEntityTooLarge)
+def too_large(_error):
+    return view("CSV uploads must be no larger than 3 MB.", 413)
+
 
 @app.route("/", methods=["GET", "POST"])
 def home():
-
-    filename = None
-    total_customers = None
-    total_products = None
-    total_sales = None
-    transactions = None
-
-    preview_data = None
-    segmentation_table = None
-    message = None
-
-    customers = []
     selected_customer = None
-    purchased_products = []
-    recommended_products = []
-    forecast_result = None
-    df = None
-    date_col = quantity_col = price_col = None
-    forecast_model, forecast_horizon = normalize_settings(
-        request.form.get("forecast_model", session.get("forecast_model", "auto")),
-        request.form.get("forecast_horizon", session.get("forecast_horizon", 6))
-    )
     if request.method == "POST":
-        session["forecast_model"] = forecast_model
-        session["forecast_horizon"] = forecast_horizon
-
-    # CUSTOMER RECOMMENDATION BUTTON
-    if request.method == "POST" and ("selected_customer" in request.form or "forecast_action" in request.form) and "csv_file" in session:
-
+        token = request.form.get("csrf_token", "")
+        expected = session.get("csrf_token", "")
+        if not expected or not secrets.compare_digest(expected.encode(), token.encode()):
+            return view("This form has expired. Please reload the page and try again.", 400)
+        file = request.files.get("csv_file")
+        if file is not None:
+            filename = (file.filename or "").strip()
+            if not filename.lower().endswith(".csv"):
+                return view("Choose a CSV file with a .csv extension.", 400)
+            try:
+                content = file.read(MAX_FILE_BYTES + 1)
+                # Validate before committing anything to Storage.
+                parse_csv(content)
+            except DataValidationError as error:
+                return view(str(error), 400)
+            object_name = f"{uuid.uuid4()}.csv"
+            try:
+                supabase.storage.from_("datasets").upload(
+                    object_name, content, {"content-type": "text/csv"})
+            except Exception as error:
+                app.logger.warning("dataset_upload_failed: %s", type(error).__name__)
+                return view("The storage service could not save your dataset. Please try again shortly.", 503)
+            session["csv_file"] = object_name
+            session["dataset_name"] = filename[:180]
+            session["forecast_model"], session["forecast_horizon"] = "auto", 6
+            # Refreshing the dashboard must not upload the same CSV again.
+            return redirect(url_for("home", _anchor="overview"), code=303)
+        if not session.get("csv_file"):
+            return view("Upload a dataset before running analytics.", 400)
+        model, horizon = normalize_settings(request.form.get("forecast_model", session.get("forecast_model", "auto")),
+                                            request.form.get("forecast_horizon", session.get("forecast_horizon", 6)))
+        session["forecast_model"], session["forecast_horizon"] = model, horizon
         selected_customer = request.form.get("selected_customer")
 
-        if "csv_file" in session:
+    if not session.get("csv_file"):
+        return view()
+    try:
+        # Object identifiers are generated server-side and kept in a signed session.
+        object_id = session["csv_file"]
+        if str(uuid.UUID(object_id.removesuffix(".csv"))) + ".csv" != object_id:
+            raise ValueError("invalid object id")
+        content = supabase.storage.from_("datasets").download(object_id)
+    except Exception as error:
+        app.logger.warning("dataset_read_failed: %s", type(error).__name__)
+        return view("Your saved dataset is unavailable. Upload the CSV again or try shortly.", 503)
+    try:
+        data, original, mapping, notes = parse_csv(content)
+    except DataValidationError as error:
+        return view(str(error), 400)
+
+    customers = sorted(data["CustomerID"].unique().tolist())
+    if selected_customer not in customers:
+        selected_customer = customers[0]
+    purchased, recommended, rec_message = recommend_products(data, selected_customer)
+    segments = segment_customers(data)
+    model, horizon = normalize_settings(session.get("forecast_model", "auto"), session.get("forecast_horizon", 6))
+    forecast = generate_forecast(data, "Date", "Quantity", "Price", model=model, horizon=horizon)
+    revenue = "Price" in data
+    return view(filename=session.get("dataset_name", "Uploaded dataset"),
+                total_customers=len(customers), total_products=data["Product"].nunique(),
+                total_sales=sales_label((data["Quantity"] * data["Price"]).sum()) if revenue else "Price Column Missing",
+                revenue_available=revenue, transactions=len(data),
+                preview_data=original.head().to_html(index=False, classes="table", border=0, escape=True),
+                segmentation_table=segments.to_html(index=False, classes="table", border=0, escape=True),
+                customers=customers, selected_customer=selected_customer,
+                purchased_products=purchased, recommended_products=recommended,
+                recommendation_message=rec_message, forecast_result=forecast,
+                mapping=mapping, quality_notes=notes, forecast_model=model, forecast_horizon=horizon)
 
-            csv_filename = session["csv_file"]
-
-            response = supabase.storage.from_("datasets").download(csv_filename)
-
-            df = pd.read_csv(BytesIO(response))
-
-            filename = session.get("dataset_name", "Uploaded Dataset")
-
-            columns = df.columns.tolist()
-            price_col = detect_column(
-                columns,
-                ["price", "amount", "cost", "value"]
-            )
-
-            date_col = detect_column(
-                columns,
-                ["date", "timestamp", "time"]
-            )
-
-            customer_col = detect_column(
-                columns,
-                ["customer", "user", "client"]
-            )
-
-            product_col = detect_column(
-                columns,
-                ["product", "item", "sku"]
-            )
-
-            quantity_col = detect_column(
-                columns,
-                ["quantity", "qty", "count"]
-            )
-            if customer_col and product_col and quantity_col:
-                customers = sorted(
-                    df[customer_col]
-                    .astype(str)
-                    .unique()
-                    .tolist()
-                )
-                total_customers = df[customer_col].nunique()
-                total_products = df[product_col].nunique()
-
-                if price_col:
-                    sales_amount = (
-                        df[quantity_col] * df[price_col]
-                    ).sum()
-
-                    if sales_amount >= 10000000:
-                        total_sales = f"₹ {sales_amount/10000000:.2f} Cr"
-
-                    elif sales_amount >= 100000:
-                        total_sales = f"₹ {sales_amount/100000:.2f} L"
-
-                    elif sales_amount >= 1000:
-                        total_sales = f"₹ {sales_amount/1000:.2f} K"
-
-                    else:
-                        total_sales = f"₹ {sales_amount:.2f}"
-
-                if not price_col:
-                    total_sales = "Price Column Missing"
-
-                transactions = len(df)
-
-                preview_data = (
-                    df.head()
-                    .to_html(index=False)
-                )
-
-                if selected_customer in customers:
-                    purchased_products = (
-                        df[
-                            df[customer_col]
-                            .astype(str)
-                            == selected_customer
-                        ][product_col]
-                        .unique()
-                        .tolist()
-                    )
-
-                    basket = (
-                        df.groupby(
-                            [customer_col, product_col]
-                        )[quantity_col]
-                        .sum()
-                        .unstack()
-                        .fillna(0)
-                    )
-
-                    basket = basket > 0
-
-                    frequent_items = apriori(
-                        basket,
-                        min_support=0.05,
-                        use_colnames=True
-                    )
-
-                    if not frequent_items.empty:
-
-                        rules = association_rules(
-                            frequent_items,
-                            metric="confidence",
-                            min_threshold=0.6
-                        )
-
-                        rec = set()
-
-                        for _, row in rules.iterrows():
-
-                            if row["antecedents"].issubset(
-                                purchased_products
-                            ):
-                                rec.update(
-                                    row["consequents"]
-                                )
-
-                        recommended_products = list(
-                            rec - set(purchased_products)
-                        )
-                if price_col:
-
-                    cust_features = (
-                        df.groupby(customer_col)
-                        .agg({
-                            quantity_col: "sum",
-                            price_col: "sum"
-                        })
-                        .reset_index()
-                    )
-
-                    if len(cust_features) >= 3:
-
-                        kmeans = KMeans(
-                            n_clusters=min(5, len(cust_features)),
-                            random_state=42,
-                            n_init=10
-                        )
-
-                        cust_features["Cluster"] = (
-                            kmeans.fit_predict(
-                                cust_features[
-                                    [quantity_col, price_col]
-                                ]
-                            )
-                        )
-
-                        cluster_order = (
-                            cust_features
-                            .groupby("Cluster")[price_col]
-                            .mean()
-                            .sort_values()
-                            .index
-                        )
-
-                        labels = get_dynamic_labels(
-                            kmeans.n_clusters
-                        )
-
-                        mapping = {
-                            cluster_order[i]: labels[i]
-                            for i in range(
-                                len(cluster_order)
-                            )
-                        }
-
-                        cust_features["Segment"] = (
-                            cust_features["Cluster"]
-                            .map(mapping)
-                        )
-
-                        segmentation_table = (
-                            cust_features[
-                                [
-                                    customer_col,
-                                    quantity_col,
-                                    price_col,
-                                    "Segment"
-                                ]
-                            ]
-                            .to_html(index=False)
-                        )
-
-            else:
-                message = "Required columns could not be detected."
-
-    # FILE UPLOAD
-    elif request.method == "POST":
-
-        file = request.files.get("csv_file")
-
-        if file and file.filename.endswith(".csv"):
-
-            file_content = file.read()
-
-            df = pd.read_csv(BytesIO(file_content))
-
-            unique_filename = f"{uuid.uuid4()}.csv"
-
-            supabase.storage.from_("datasets").upload(
-                unique_filename,
-                file_content,
-                {"content-type": "text/csv"}
-            )
-
-            session["csv_file"] = unique_filename
-
-            filename = file.filename
-            session["dataset_name"] = filename
-
-            columns = df.columns.tolist()
-
-            customer_col = detect_column(
-                columns,
-                ["customer", "user", "client"]
-            )
-
-            product_col = detect_column(
-                columns,
-                ["product", "item", "sku"]
-            )
-
-            quantity_col = detect_column(
-                columns,
-                ["quantity", "qty", "count"]
-            )
-
-            price_col = detect_column(
-                columns,
-                ["price", "amount", "cost", "value"]
-            )
-            date_col = detect_column(
-                columns,
-                ["date", "timestamp", "time"]
-            )
-
-            if customer_col and product_col and quantity_col:
-
-                customers = sorted(
-                    df[customer_col]
-                    .astype(str)
-                    .unique()
-                    .tolist()
-                )
-
-                total_customers = (
-                    df[customer_col]
-                    .nunique()
-                )
-
-                total_products = (
-                    df[product_col]
-                    .nunique()
-                )
-
-                if price_col:
-
-                    sales_amount = (
-                        df[quantity_col] * df[price_col]
-                    ).sum()
-
-                    if sales_amount >= 10000000:
-                        total_sales = f"₹ {sales_amount/10000000:.2f} Cr"
-
-                    elif sales_amount >= 100000:
-                        total_sales = f"₹ {sales_amount/100000:.2f} L"
-
-                    elif sales_amount >= 1000:
-                        total_sales = f"₹ {sales_amount/1000:.2f} K"
-
-                    else:
-                        total_sales = f"₹ {sales_amount:.2f}"
-
-                else:
-
-                    total_sales = (
-                        "Price Column Missing"
-                    )
-
-                transactions = len(df)
-
-                preview_data = (
-                    df.head()
-                    .to_html(index=False)
-                )
-
-                if price_col:
-
-                    cust_features = (
-                        df.groupby(customer_col)
-                        .agg({
-                            quantity_col: "sum",
-                            price_col: "sum"
-                        })
-                        .reset_index()
-                    )
-
-                    if len(cust_features) >= 3:
-
-                        kmeans = KMeans(
-                            n_clusters=min(5, len(cust_features)),
-                            random_state=42,
-                            n_init=10
-                        )
-
-                        cust_features["Cluster"] = (
-                            kmeans.fit_predict(
-                                cust_features[
-                                    [
-                                        quantity_col,
-                                        price_col
-                                    ]
-                                ]
-                            )
-                        )
-
-                        cluster_order = (
-                            cust_features
-                            .groupby("Cluster")
-                            [price_col]
-                            .mean()
-                            .sort_values()
-                            .index
-                        )
-
-                        labels = get_dynamic_labels(kmeans.n_clusters)
-
-                        mapping = {
-                            cluster_order[i]:
-                            labels[i]
-                            for i in range(
-                                len(cluster_order)
-                            )
-                        }
-
-                        cust_features["Segment"] = (
-                            cust_features["Cluster"]
-                            .map(mapping)
-                        )
-
-                        segmentation_table = (
-                            cust_features[
-                                [
-                                    customer_col,
-                                    quantity_col,
-                                    price_col,
-                                    "Segment"
-                                ]
-                            ]
-                            .to_html(index=False)
-                        )
-            else:
-
-                message = (
-                    "Required columns could not be detected."
-                )
-
-    if df is not None:
-        forecast_result = generate_forecast(
-            df, date_col, quantity_col, price_col,
-            model=forecast_model, horizon=forecast_horizon
-        )
-
-    return render_template(
-        "index.html",
-        filename=filename,
-        total_customers=total_customers,
-        total_products=total_products,
-        total_sales=total_sales,
-        transactions=transactions,
-        preview_data=preview_data,
-        segmentation_table=segmentation_table,
-        customers=customers,
-        selected_customer=selected_customer,
-        purchased_products=purchased_products,
-        recommended_products=recommended_products,
-        message=message,
-        forecast_result=forecast_result,
-        forecast_model=forecast_model,
-        forecast_horizon=forecast_horizon
-    )
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=False)
