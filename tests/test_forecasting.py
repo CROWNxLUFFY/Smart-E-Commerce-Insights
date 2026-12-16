@@ -32,11 +32,25 @@ class ForecastTests(unittest.TestCase):
 
     def test_automatic_selection(self):
         result = generate_forecast(seasonal_data(48), "Date", "Quantity", "Price", "auto", 12)
-        self.assertEqual(len(result["scores"]), 2, result["notes"])
+        self.assertEqual({s["model"] for s in result["scores"]}, {"ARIMA", "SARIMA", "Naive baseline", "Seasonal naive"}, result["notes"])
         self.assertEqual(result["model"], result["scores"][0]["model"], result["notes"])
         self.assertEqual(result["horizon"], 12)
         self.assertTrue(all(s["observations"] == 6 for s in result["scores"]))
         print("MODEL COMPARISON", result["model"], result["scores"])
+
+    def test_baselines_and_matched_windows(self):
+        data = seasonal_data(27)
+        res = generate_forecast(data, "Date", "Quantity", "Price", "sarima")
+        self.assertTrue(all(s["observations"] == 3 for s in res["scores"]))
+        res = generate_forecast(data, "Date", "Quantity", "Price", "seasonal_naive", 12)
+        self.assertEqual(res["model"], "Seasonal naive")
+        self.assertNotIn("95% prediction interval", res["chart"])
+
+    def test_baseline_can_beat_statistical_model(self):
+        from forecasting import _baseline
+        series = pd.Series(np.arange(1,13))
+        self.assertEqual(list(_baseline(series,"seasonal_naive",15)), list(range(1,13))+[1,2,3])
+        self.assertEqual(list(_baseline(series,"naive",3)), [12,12,12])
 
     def test_sarima_manual(self):
         result = generate_forecast(seasonal_data(48), "Date", "Quantity", "Price", "sarima", 6)
@@ -118,6 +132,9 @@ class FlaskTests(unittest.TestCase):
             self.assertIn(b"Forecast duration", resp.data)
             self.assertIn(b"Historical model validation", resp.data)
             self.assertIn(b"AI Customer Segmentation", resp.data)
+            self.assertIn(b"Business Insights", resp.data)
+            self.assertIn(b"Silhouette", resp.data)
+            self.assertIn(b"Recommendation validation", resp.data)
             resp = client.post("/", data={"forecast_action":"1","forecast_model":"sarima","forecast_horizon":"3","csrf_token":token})
             self.assertEqual(resp.status_code, 200)
             self.assertIn("SARIMA · 3 months".encode(), resp.data)

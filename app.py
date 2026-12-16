@@ -11,7 +11,8 @@ from supabase import create_client
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from analytics import (MAX_FILE_BYTES, DataValidationError, parse_csv,
-                       recommend_products, segment_customers)
+                       recommend_products)
+from intelligence import customer_analysis, recommendation_evaluation, business_insights
 from forecasting import generate_forecast, normalize_settings
 from reliability import (ForecastCache, MANAGED, active, cleanup, client_hash, quota,
                          register, remove_dataset, valid_object)
@@ -78,7 +79,7 @@ def view(message=None, status=200, **context):
                     total_sales=None, transactions=None, preview_data=None,
                     segmentation_table=None, customers=[], selected_customer=None,
                     purchased_products=[], recommended_products=[], recommendation_message=None,
-                    forecast_result=None, mapping={}, quality_notes=[], revenue_available=False,
+                    forecast_result=None, segment_meta=None, rec_eval=None, insights=None, mapping={}, quality_notes=[], revenue_available=False,
                     forecast_model=settings[0], forecast_horizon=settings[1], message=message,
                     csrf_token=session["csrf_token"], has_dataset=bool(session.get("csv_file")))
     defaults.update(context)
@@ -219,7 +220,10 @@ def home():
     if selected_customer not in customers:
         selected_customer = customers[0]
     purchased, recommended, rec_message = recommend_products(data, selected_customer)
-    segments = segment_customers(data)
+    segments, segment_meta, activity = customer_analysis(data)
+    insights = business_insights(data, activity)
+    rec_eval = forecast_cache.get_or_compute(
+        (object_id, "recommendation-validation"), lambda: recommendation_evaluation(data))
     model, horizon = normalize_settings(session.get("forecast_model", "auto"), session.get("forecast_horizon", 6))
     forecast = forecast_cache.get_or_compute(
         (object_id, model, horizon),
@@ -237,7 +241,8 @@ def home():
                 customers=customers, selected_customer=selected_customer,
                 purchased_products=purchased, recommended_products=recommended,
                 recommendation_message=rec_message, forecast_result=forecast,
-                mapping=mapping, quality_notes=notes, forecast_model=model, forecast_horizon=horizon)
+                mapping=mapping, quality_notes=notes, forecast_model=model, forecast_horizon=horizon,
+                segment_meta=segment_meta, rec_eval=rec_eval, insights=insights)
 
 
 if __name__ == "__main__":

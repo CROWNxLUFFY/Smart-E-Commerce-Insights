@@ -1415,3 +1415,13 @@ opacity:0;
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 }
+
+/* Phase 2: simple, readable metrics with the existing dashboard palette. */
+.insight-tile {
+  display: flex; flex-direction: column; gap: .45rem; height: 100%;
+  padding: 1rem; border: 1px solid rgba(148,163,184,.32); border-radius: 1rem;
+  background: rgba(148,163,184,.09); overflow-wrap: anywhere;
+}
+.insight-tile > span { color: inherit; opacity: .82; font-size: .86rem; font-weight: 600; }
+.insight-tile > strong { font-size: clamp(1.1rem, 2vw, 1.55rem); line-height: 1.25; }
+.insight-tile > p { font-size: .82rem; margin: 0; line-height: 1.5; }

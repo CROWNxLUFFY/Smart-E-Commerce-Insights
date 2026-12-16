@@ -5,8 +5,6 @@ import re
 import numpy as np
 import pandas as pd
 from mlxtend.frequent_patterns import apriori
-from sklearn.cluster import KMeans
-from sklearn.preprocessing import StandardScaler
 
 MAX_FILE_BYTES = 3 * 1024 * 1024
 MAX_ROWS = 50_000
@@ -74,7 +72,7 @@ def parse_csv(content):
         notes.append("Unit price is missing: sales totals and sales forecasting are unavailable.")
     if "Date" not in mapping:
         notes.append("Date is missing: forecasting is unavailable.")
-    elif (invalid_dates := int(pd.to_datetime(data["Date"], errors="coerce").isna().sum())):
+    elif (invalid_dates := int(pd.to_datetime(data["Date"], errors="coerce", format="mixed", utc=True).isna().sum())):
         notes.append(f"{invalid_dates} date value(s) could not be parsed; those rows are excluded from forecasting.")
     if (data["Quantity"] < 0).any():
         notes.append("Negative quantities are treated as returns; sales totals are net of returns.")
@@ -82,28 +80,9 @@ def parse_csv(content):
 
 
 def segment_customers(data):
-    frame = data.assign(Revenue=data["Quantity"] * data["Price"] if "Price" in data else 0.0)
-    features = frame.groupby("CustomerID", sort=True).agg(
-        Quantity=("Quantity", "sum"), Transactions=("Quantity", "size"), Revenue=("Revenue", "sum")
-    )
-    columns = ["Quantity", "Transactions"] + (["Revenue"] if "Price" in data else [])
-    unique = len(features[columns].drop_duplicates())
-    k = min(5, len(features), unique)
-    if k < 2:
-        features["Segment"] = "Single segment"
-    else:
-        x = StandardScaler().fit_transform(features[columns])
-        features["Cluster"] = KMeans(n_clusters=k, n_init=10, random_state=42).fit_predict(x)
-        value_field = "Revenue" if "Price" in data else "Quantity"
-        order = features.groupby("Cluster")[value_field].mean().sort_values(kind="stable").index
-        labels = {1: ["Single segment"], 2: ["Low", "High"], 3: ["Low", "Medium", "High"],
-                  4: ["Very Low", "Low", "High", "Very High"],
-                  5: ["Very Low", "Low", "Medium", "High", "Very High"]}[len(order)]
-        features["Segment"] = features["Cluster"].map(dict(zip(order, labels)))
-    display = features[columns + ["Segment"]].reset_index()
-    if "Revenue" in display:
-        display["Revenue"] = display["Revenue"].round(2)
-    return display
+    """Backward-compatible entry point for the explainable segmentation."""
+    from intelligence import customer_analysis
+    return customer_analysis(data)[0]
 
 
 def recommend_products(data, customer, limit=5):

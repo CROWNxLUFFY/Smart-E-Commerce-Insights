@@ -8,9 +8,11 @@ import plotly.graph_objects as go
 from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.statespace.sarimax import SARIMAX
 
-MODELS = ("auto", "arima", "sarima")
+MODELS = ("auto", "arima", "sarima", "naive", "seasonal_naive")
 HORIZONS = (3, 6, 12)
-MIN_HISTORY = {"arima": 6, "sarima": 24}
+MIN_HISTORY = {"arima": 6, "sarima": 24, "naive": 6, "seasonal_naive": 12}
+MODEL_LABELS = {"arima":"ARIMA", "sarima":"SARIMA", "naive":"Naive baseline",
+                "seasonal_naive":"Seasonal naive"}
 # Two non-overlapping, three-month backtests. For seasonal models this
 # requires 24 months of training plus 6 months of validation.
 VALIDATION_HORIZON = 3
@@ -32,7 +34,7 @@ class ForecastDataError(ValueError):
 def monthly_sales(df, date_col, quantity_col, price_col):
     if not all(c in df.columns for c in (date_col, quantity_col, price_col)):
         raise ForecastDataError("Forecasting requires a date, quantity and unit-price column.")
-    dates = pd.to_datetime(df[date_col], errors="coerce")
+    dates = pd.to_datetime(df[date_col], errors="coerce", format="mixed", utc=True).dt.tz_localize(None)
     qty = pd.to_numeric(df[quantity_col], errors="coerce")
     price = pd.to_numeric(df[price_col], errors="coerce")
     revenue = qty * price
@@ -68,16 +70,26 @@ def _fit(series, name):
     return fit
 
 
-def _backtest(series, name, require_complete=False):
+def _baseline(series, name, horizon):
+    if name == "seasonal_naive":
+        return np.resize(series.iloc[-12:].to_numpy(dtype=float), horizon)
+    return np.repeat(float(series.iloc[-1]), horizon)
+
+
+def _backtest(series, name, require_complete=False, starts=None):
     """Expanding-window holdouts, same target months for both eligible models."""
     errors = []
     windows = 0
-    for start in (len(series) - 6, len(series) - 3):
+    for start in ((len(series) - 6, len(series) - 3) if starts is None else starts):
         if start < MIN_HISTORY[name]:
             continue
         try:
-            fit = _fit(series.iloc[:start], name)
-            pred = np.asarray(fit.forecast(steps=VALIDATION_HORIZON), dtype=float)
+            training = series.iloc[:start]
+            if name in ("naive", "seasonal_naive"):
+                pred = _baseline(training, name, VALIDATION_HORIZON)
+            else:
+                fit = _fit(training, name)
+                pred = np.asarray(fit.forecast(steps=VALIDATION_HORIZON), dtype=float)
             truth = series.iloc[start:start + VALIDATION_HORIZON].to_numpy()
             if not np.isfinite(pred).all():
                 raise ValueError("Model produced non-finite validation predictions.")
@@ -90,12 +102,15 @@ def _backtest(series, name, require_complete=False):
     if not errors:
         return None
     errors = np.asarray(errors)
-    return dict(model=name.upper(), mae=float(np.mean(np.abs(errors))),
+    return dict(model=MODEL_LABELS[name], key=name, mae=float(np.mean(np.abs(errors))),
                 rmse=float(np.sqrt(np.mean(errors ** 2))), observations=len(errors),
                 windows=windows)
 
 
 def _prediction(series, name, horizon):
+    if name in ("naive", "seasonal_naive"):
+        index = pd.date_range(series.index[-1] + pd.offsets.MonthBegin(1), periods=horizon, freq="MS")
+        return pd.Series(_baseline(series, name, horizon), index=index), None, None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         forecast = _fit(series, name).get_forecast(steps=horizon)
@@ -152,17 +167,33 @@ def generate_forecast(df, date_col, quantity_col, price_col, model="auto", horiz
         result["message"] = "Annual SARIMA requires at least 24 consecutive months. Choose ARIMA or Automatic."
         return result
 
-    candidates = [model] if model != "auto" else ["arima"]
-    if model == "auto":
-        if n >= 30:
-            candidates.append("sarima")
-        else:
-            result["notes"].append("Automatic mode uses ARIMA below 30 months: annual SARIMA needs 24 training months plus two 3-month validation windows for a fair comparison.")
+    if model == "seasonal_naive" and n < 12:
+        result["message"] = "Seasonal naive needs at least 12 consecutive months."
+        return result
+
+    # Select a common set of evaluation months. Manual models may use one window
+    # on short histories; all compared baselines use exactly those same months.
+    statistical = ["arima"] if model == "auto" else [model]
+    if model == "auto" and n >= 30:
+        statistical.append("sarima")
+    elif model == "auto":
+        result["notes"].append("Annual SARIMA enters the automatic comparison with 30 months (24 training and 6 validation).")
+    candidates = statistical + ["naive"]
+    if n >= 18 or model == "seasonal_naive":
+        candidates.append("seasonal_naive")
+    candidates = list(dict.fromkeys(candidates))
+    if model != "auto":
+        # For manual SARIMA with 27-29 months, compare using only its single
+        # eligible target window; never compare scores from different months.
+        minimum = MIN_HISTORY[model]
+    else:
+        minimum = 6
+    starts = [start for start in (n-6,n-3) if start >= minimum]
     scored = []
     for candidate in candidates:
         try:
-            score = _backtest(series, candidate, require_complete=len(candidates) > 1)
-            if score is not None:
+            score = _backtest(series, candidate, require_complete=True, starts=starts)
+            if score is not None and score["windows"] == len(starts):
                 scored.append(score)
                 if score["windows"] == 1:
                     result["notes"].append(f"{candidate.upper()} was validated on just one 3-month window.")
@@ -174,18 +205,18 @@ def generate_forecast(df, date_col, quantity_col, price_col, model="auto", horiz
 
     # In automatic mode both candidates are tested on identical holdouts,
     # and lower RMSE wins. If the preferred fit fails, try the other candidate.
-    ranked = [s["model"].lower() for s in result["scores"]]
+    ranked = [s["key"] for s in result["scores"]]
     if model == "auto":
         ranked += [c for c in candidates if c not in ranked]
     else:
-        ranked = candidates
+        ranked = [model]
     for candidate in ranked:
         try:
             predicted, lower, upper = _prediction(series, candidate, horizon)
         except Exception:
             result["notes"].append(f"{candidate.upper()} could not produce a stable full-history forecast.")
             continue
-        result["model"] = candidate.upper()
+        result["model"] = MODEL_LABELS[candidate]
         result["chart"] = _chart(series, predicted, lower, upper, result["model"])
         break
     else:
@@ -197,6 +228,10 @@ def generate_forecast(df, date_col, quantity_col, price_col, model="auto", horiz
         result["model"] = "Naive baseline"
         result["notes"].append("Neither eligible statistical model converged. Showing the last observed monthly sales as a transparent fallback, without a prediction interval.")
         result["chart"] = _chart(series, predicted, None, None, result["model"])
+    if result["model"] in ("Naive baseline", "Seasonal naive"):
+        result["notes"].append("Baseline prediction repeats the last month (naive) or the same month a year earlier (seasonal naive). No statistical prediction interval is estimated.")
+    elif model == "auto" and result["scores"] and result["model"] != result["scores"][0]["model"]:
+        result["notes"].append("The best validation model could not produce a stable final forecast; the next available model was used.")
     if n < 36 and result["model"] == "SARIMA":
         result["notes"].append("Annual seasonality estimates are more reliable with three or more years of monthly history.")
     if (series >= 0).all() and (predicted < 0).any():

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='phase1') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='phase2') }}">
 </head>
 <body>
   <a class="visually-hidden-focusable skip-link" href="#overview">Skip to dashboard</a>
@@ -30,6 +30,7 @@
       <div class="collapse navbar-collapse" id="navbarNav">
         <ul class="navbar-nav ms-auto">
           <li class="nav-item"><a class="nav-link" href="#overview">Overview</a></li>
+          {% if insights %}<li class="nav-item"><a class="nav-link" href="#insights">Insights</a></li>{% endif %}
           <li class="nav-item"><a class="nav-link{% if not segmentation_table %} disabled{% endif %}" {% if segmentation_table %}href="#segmentation"{% else %}aria-disabled="true" title="Upload a dataset first"{% endif %}>Segmentation</a></li>
           <li class="nav-item"><a class="nav-link{% if not customers %} disabled{% endif %}" {% if customers %}href="#recommendation"{% else %}aria-disabled="true" title="Upload a dataset first"{% endif %}>Recommendations</a></li>
           <li class="nav-item"><a class="nav-link{% if not forecast_result %} disabled{% endif %}" {% if forecast_result %}href="#forecast"{% else %}aria-disabled="true" title="Upload a dataset first"{% endif %}>Forecast</a></li>
@@ -41,7 +42,7 @@
     <div class="hero-section text-center{% if filename %} hero-compact{% endif %}">
       <div class="hero-badge">AI Powered Business Intelligence Platform</div>
       <h1 class="hero-title mt-4">Transform Your Data Into <span class="gradient-text">Business Intelligence</span></h1>
-      <p class="hero-subtitle mt-4">Customer Segmentation · Product Recommendations · Sales Forecasting · Interactive Analytics</p>
+      <p class="hero-subtitle mt-4">Customer Segmentation · Product Recommendations · Sales Forecasting · Business Insights</p>
       <div class="hero-buttons mt-5">
         <a href="#upload-section" class="btn btn-primary btn-lg px-5"><i class="bi bi-cloud-arrow-up-fill me-2" aria-hidden="true"></i>Upload Dataset</a>
         {% if filename %}<a href="#overview" class="btn btn-outline-light btn-lg px-5"><i class="bi bi-bar-chart-fill me-2" aria-hidden="true"></i>View Dashboard</a>{% endif %}
@@ -101,6 +102,36 @@
         </div>
       {% endif %}
     </section>
+    {% if insights %}
+    <section id="insights" class="dashboard-section"><div class="glass-card mb-5">
+      <div class="section-header"><div><h3><i class="bi bi-lightbulb-fill me-2" aria-hidden="true"></i>Business Insights</h3><p>Actionable observations from the uploaded dataset, not predictions.</p></div></div>
+      <div class="row g-3 mb-4">
+        {% if insights.top_product %}
+        <div class="col-md-6 col-xl-3"><article class="insight-tile"><span>Highest net sales product</span><strong>{{ insights.top_product.name }}</strong><p>{{ "{:,.2f}".format(insights.top_product.value) }} in dataset currency. Review inventory and demand.</p></article></div>
+        {% endif %}
+        {% if insights.customer_value is not none %}
+        <div class="col-md-6 col-xl-3"><article class="insight-tile"><span>Average historical customer value</span><strong>{{ "{:,.2f}".format(insights.customer_value) }}</strong><p>Net revenue per customer across the dataset, not predicted lifetime value.</p></article></div>
+        {% endif %}
+        {% if insights.repeat %}
+        <div class="col-md-6 col-xl-3"><article class="insight-tile"><span>Repeat purchase days</span><strong>{{ "%.0f"|format(100 * insights.repeat.count / insights.repeat.total) }}%</strong><p>{{ insights.repeat.count }} of {{ insights.repeat.total }} purchasing customers bought on two or more distinct days.</p></article></div>
+        {% endif %}
+        {% if insights.activity %}
+        <div class="col-md-6 col-xl-3"><article class="insight-tile"><span>Inactive customers</span><strong>{{ insights.activity.inactive }} / {{ insights.activity.eligible }}</strong><p>No positive purchase in {{ insights.activity.days }}+ days as of {{ insights.activity.reference }}. Consider re-engagement; not predicted churn.</p></article></div>
+        {% endif %}
+      </div>
+      {% if not insights.activity %}<p class="small text-secondary">Inactivity analysis needs complete dates, at least 90 days of history and dated purchases.</p>{% endif %}
+      <h4 class="h5">Monthly sales anomalies</h4>
+      <p class="small text-secondary">{{ insights.anomaly_message }}</p>
+      {% if insights.anomaly_count is defined %}
+        {% if insights.anomaly_count %}
+        <div class="table-responsive"><table class="table"><thead><tr><th scope="col">Month</th><th scope="col">Net sales (dataset currency)</th><th scope="col">Flag</th></tr></thead><tbody>
+          {% for anomaly in insights.anomalies %}<tr><td>{{ anomaly.month }}</td><td>{{ "{:,.2f}".format(anomaly.sales) }}</td><td>{{ anomaly.direction }}</td></tr>{% endfor %}
+        </tbody></table></div>
+        <p class="small text-secondary">{{ insights.anomaly_count }} flagged month(s); showing up to 12 most recent.</p>
+        {% else %}<div class="empty-box">No monthly sales anomalies detected by the IQR rule.</div>{% endif %}
+      {% endif %}
+    </div></section>
+    {% endif %}
     {% if preview_data %}
       <section id="dataset-preview" class="dashboard-section" aria-label="Dataset preview"><div class="glass-card mb-5">
         <div class="section-header"><div><h3><i class="bi bi-table me-2" aria-hidden="true"></i>Dataset Preview</h3><p>First five records from the uploaded CSV.</p></div></div>
@@ -110,7 +141,16 @@
     {% if segmentation_table %}
       <section id="segmentation" class="dashboard-section"><div class="glass-card mb-5">
         <div class="section-header"><div><h3><i class="bi bi-diagram-3-fill me-2" aria-hidden="true"></i>AI Customer Segmentation</h3>
-          <p>Groups customers by scaled purchase quantity, transaction frequency{% if revenue_available %} and net revenue{% endif %}.</p></div><div class="section-badge">K-Means</div></div>
+          <p>{{ segment_meta.note }}</p></div><div class="section-badge">{{ segment_meta.method }}</div></div>
+        <div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+          <div class="section-badge">{{ segment_meta.k }} segment{% if segment_meta.k != 1 %}s{% endif %}</div>
+          {% if segment_meta.score is not none %}<div class="section-badge">Silhouette {{ "%.3f"|format(segment_meta.score) }}</div>{% else %}<span class="small text-secondary">Silhouette score unavailable for this small or identical dataset.</span>{% endif %}
+        </div>
+        <details class="mapping-panel mb-3"><summary>How segmentation works</summary>
+          <p class="small mb-2 mt-2">K-Means groups similar customers after standardizing features. The best cluster count from 2–5 is chosen by Silhouette Score (closer to 1 means better-separated groups) using up to {{ segment_meta.sample_size }} customers. Segment labels are relative {% if revenue_available %}net-revenue{% else %}quantity{% endif %} tiers; they are not fixed business categories.</p>
+          {% if segment_meta.reference and segment_meta.rfm %}<p class="small mb-2">Recency reference: {{ segment_meta.reference }} (latest dataset date).</p>{% endif %}
+          {% if segment_meta.scores %}<div class="d-flex flex-wrap gap-2">{% for score in segment_meta.scores %}<span class="column-chips"><span>k={{ score.k }} · {{ "%.3f"|format(score.score) }}</span></span>{% endfor %}</div>{% endif %}
+        </details>
         <div class="row align-items-end g-2 mb-3">
           <div class="col-lg-6"><label for="segmentSearch" class="form-label">Search customers or segments</label><input id="segmentSearch" type="search" class="form-control filter-input" placeholder="Search table…" autocomplete="off"></div>
           <div class="col-lg-6"><p class="small text-secondary mb-2" id="segmentCount" role="status"></p></div>
@@ -124,6 +164,17 @@
           <div><h3><i class="bi bi-stars me-2" aria-hidden="true"></i>AI Recommendation Engine</h3><p>Rank unpurchased products using customer basket patterns, with transparent fallbacks.</p></div>
           <div class="section-badge">Association Rules</div>
         </div>
+        {% if rec_eval %}
+        <details class="mapping-panel mt-3"><summary>Recommendation validation</summary>
+          {% if rec_eval.message %}<p class="small mt-2 mb-0">{{ rec_eval.message }}</p>{% else %}
+          <div class="row g-3 mt-1">
+            <div class="col-sm-6"><div class="insight-tile"><span>Association engine · Hit@5</span><strong>{{ "%.0f"|format(rec_eval.hit_rate*100) }}%</strong><p>{{ rec_eval.hits }} of {{ rec_eval.tested }} hidden products recovered.</p></div></div>
+            <div class="col-sm-6"><div class="insight-tile"><span>Popularity baseline · Hit@5</span><strong>{{ "%.0f"|format(rec_eval.baseline_rate*100) }}%</strong><p>{{ rec_eval.baseline_hits }} of {{ rec_eval.tested }} hidden products recovered.</p></div></div>
+          </div>
+          <p class="small mt-2 mb-0">One previously purchased product is hidden for each of up to 12 sampled customers before training. Hit@5 checks whether it appears in the first five recommendations. This is small-sample basket reconstruction, not future purchase prediction.</p>
+          {% endif %}
+        </details>
+        {% endif %}
         <form method="POST" data-action="recommend" class="mt-4">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <div class="row g-3 align-items-end">
@@ -178,7 +229,7 @@
     {% if forecast_result %}
       <section id="forecast" class="dashboard-section"><div class="glass-card mb-5">
         <div class="section-header">
-          <div><h3><i class="bi bi-graph-up-arrow me-2" aria-hidden="true"></i>AI Sales Forecast</h3><p>Forecast monthly sales with ARIMA or annual SARIMA.</p></div>
+          <div><h3><i class="bi bi-graph-up-arrow me-2" aria-hidden="true"></i>AI Sales Forecast</h3><p>Compare ARIMA and annual SARIMA against simple last-month and same-month-last-year baselines.</p></div>
           {% if forecast_result.model %}<div class="section-badge">{{ forecast_result.model }} · {{ forecast_horizon }} months</div>{% endif %}
         </div>
         <form method="POST" class="row g-3 align-items-end mt-3" data-action="forecast" data-forecast-form>
@@ -190,6 +241,8 @@
               <option value="auto" {% if forecast_model == 'auto' %}selected{% endif %}>Automatic (recommended)</option>
               <option value="arima" {% if forecast_model == 'arima' %}selected{% endif %}>ARIMA</option>
               <option value="sarima" {% if forecast_model == 'sarima' %}selected{% endif %}>SARIMA (annual seasonality)</option>
+              <option value="naive" {% if forecast_model == 'naive' %}selected{% endif %}>Naive (last month)</option>
+              <option value="seasonal_naive" {% if forecast_model == 'seasonal_naive' %}selected{% endif %}>Seasonal naive (last year)</option>
             </select>
           </div>
           <div class="col-lg-4"><label for="forecastHorizon" class="form-label">Forecast duration</label>
@@ -201,7 +254,7 @@
         {% if forecast_result.message %}<div class="alert alert-info mt-3" role="status">{{ forecast_result.message }}</div>{% endif %}
         {% if forecast_result.scores %}
           <h5 class="mt-4">Historical model validation</h5>
-          <p class="small">Expanding-window, 3-month holdouts. Lower error is better; both scores use the dataset currency.</p>
+          <p class="small">Expanding-window, 3-month holdouts on the same target months. MAE is average absolute error; RMSE penalizes large errors more. Automatic mode chooses the lowest RMSE among eligible, stable models. Both scores use the dataset currency.</p>
           <div class="table-responsive" tabindex="0" aria-label="Forecast validation scores">
             <table class="table align-middle">
               <thead><tr><th scope="col">Model</th><th scope="col">MAE</th><th scope="col">RMSE</th><th scope="col">Validation months</th></tr></thead>
@@ -223,6 +276,6 @@
     <div class="col-lg-3 text-lg-end"><h5>Developed By</h5><p>Annavarapu Naga Venkata Abhijit</p><p>B.Tech Major Project · 2026</p></div>
   </div><hr><div class="text-center">© 2026 Market Insights AI Platform. All Rights Reserved.</div></div></footer>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-  <script src="{{ url_for('static', filename='js/script.js', v='phase1') }}"></script>
+  <script src="{{ url_for('static', filename='js/script.js', v='phase2') }}"></script>
 </body>
 </html>
