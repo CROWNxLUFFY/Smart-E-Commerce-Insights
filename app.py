@@ -1,5 +1,6 @@
 """Flask entry point for Market Insights AI, with private dataset storage."""
 import os
+import hashlib
 import re
 import secrets
 import uuid
@@ -8,15 +9,17 @@ import threading
 
 from flask import Flask, g, jsonify, redirect, render_template, request, session, url_for
 from supabase import create_client
+from plotly.offline import get_plotlyjs_version
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from analytics import (MAX_FILE_BYTES, DataValidationError, parse_csv,
                        recommend_products)
 from intelligence import customer_analysis, recommendation_evaluation, business_insights
+from data_quality import quality_summary
 from forecasting import generate_forecast, normalize_settings
 from reporting import (EMPTY_FILTERS, FilterError, build_report, filter_config,
                        monthly_chart, report_csv, segmentation_csv, validate_filters)
-from reliability import (ForecastCache, MANAGED, active, cleanup, client_hash, quota,
+from reliability import (AnalyticsCache, MANAGED, active, cleanup, client_hash, quota,
                          register, remove_dataset, valid_object)
 
 app = Flask(__name__)
@@ -28,7 +31,7 @@ app.config.update(MAX_CONTENT_LENGTH=MAX_FILE_BYTES + 128 * 1024,
                   SESSION_COOKIE_SECURE=bool(os.environ.get("VERCEL")))
 
 supabase = create_client(os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_KEY"))
-forecast_cache = ForecastCache()
+analytics_cache = AnalyticsCache()
 cleanup_lock = threading.Lock()
 next_cleanup_check = 0.0
 
@@ -81,10 +84,10 @@ def view(message=None, status=200, **context):
                     total_sales=None, transactions=None, preview_data=None,
                     segmentation_table=None, customers=[], selected_customer=None,
                     purchased_products=[], recommended_products=[], recommendation_message=None,
-                    forecast_result=None, segment_meta=None, rec_eval=None, insights=None, mapping={}, quality_notes=[], revenue_available=False,
+                    forecast_result=None, segment_meta=None, rec_eval=None, insights=None, mapping={}, quality_notes=[], quality=None, revenue_available=False,
                     forecast_model=settings[0], forecast_horizon=settings[1], message=message,
                     bi_report=None, bi_config=None, bi_error=None, monthly_chart=None, segment_total=0,
-                    customer_input=False,
+                    customer_input=False, plotly_version=get_plotlyjs_version(), recommendation_input_error=None, purchased_total=0,
                     csrf_token=session["csrf_token"], has_dataset=bool(session.get("csv_file")))
     defaults.update(context)
     return render_template("index.html", **defaults), status
@@ -96,7 +99,7 @@ def too_large(_error):
 
 
 def clear_session_dataset():
-    for key in ("csv_file", "dataset_name", "forecast_model", "forecast_horizon", "bi_filters"):
+    for key in ("csv_file", "dataset_name", "forecast_model", "forecast_horizon", "bi_filters", "selected_customer_index"):
         session.pop(key, None)
 
 
@@ -147,6 +150,21 @@ def csv_attachment(payload, filename):
                               headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
+def customer_recommendations(data, customer):
+    purchased, recommended, message = recommend_products(data, customer)
+    return purchased[:200], len(purchased), recommended, message
+
+
+def full_dataset_analysis(data, original, mapping):
+    """Compute full-history outputs once; no raw CSV or DataFrame retained by cache."""
+    segments, meta, activity = customer_analysis(data)
+    return dict(segmentation_table=segments.head(1000).to_html(
+                    index=False, classes="table", border=0, escape=True),
+                segment_total=len(segments), segment_meta=meta,
+                insights=business_insights(data, activity),
+                quality=quality_summary(data, original, mapping))
+
+
 @app.route("/", methods=["GET", "POST"])
 def home():
     selected_customer = None
@@ -165,7 +183,7 @@ def home():
                 except Exception as error:
                     app.logger.warning("dataset_remove_failed: %s", type(error).__name__)
                     return view("Could not delete the dataset. Please retry; your dataset has not been cleared.", 503)
-                forecast_cache.invalidate(object_name)
+                analytics_cache.invalidate(object_name)
             clear_session_dataset()
             return redirect(url_for("home", _anchor="overview"), code=303)
         file = request.files.get("csv_file")
@@ -196,11 +214,12 @@ def home():
                     remove_dataset(supabase, previous)
                 except Exception as error:
                     app.logger.warning("previous_dataset_remove_failed: %s", type(error).__name__)
-                forecast_cache.invalidate(previous)
+                analytics_cache.invalidate(previous)
             session["csv_file"] = object_name
             session["dataset_name"] = filename[:180]
             session["forecast_model"], session["forecast_horizon"] = "auto", 6
             session.pop("bi_filters", None)
+            session.pop("selected_customer_index", None)
             # Refreshing the dashboard must not upload the same CSV again.
             return redirect(url_for("home", _anchor="overview"), code=303)
         if not session.get("csv_file"):
@@ -221,7 +240,7 @@ def home():
         # Object identifiers are generated server-side and kept in a signed session.
         object_id = session["csv_file"]
         if not active(supabase, object_id):
-            forecast_cache.invalidate(object_id)
+            analytics_cache.invalidate(object_id)
             clear_session_dataset()
             return view("Your dataset has expired or was removed. Please upload it again.")
         content = supabase.storage.from_("datasets").download(object_id)
@@ -233,6 +252,9 @@ def home():
     except DataValidationError as error:
         return view(str(error), 400)
 
+    # Download and validate before cache use (even on warm workers).
+    # Include object identity and a content digest so changed bytes cannot reuse old results.
+    cache_key = (object_id, hashlib.sha256(content).hexdigest())
     bi_config = filter_config(data)
     try:
         filters = validate_filters(session.get("bi_filters", EMPTY_FILTERS), bi_config)
@@ -272,33 +294,42 @@ def home():
         trend_chart = nonce_chart(trend_chart)
     
     customers = sorted(data["CustomerID"].unique().tolist())
+    previous_index = session.get("selected_customer_index", 0)
+    previous_selection = customers[previous_index] if type(previous_index) is int and 0 <= previous_index < len(customers) else customers[0]
+    recommendation_input_error = None
+    if selected_customer is not None and selected_customer not in customers:
+        recommendation_input_error = "Customer ID not found. Enter an exact ID from your dataset."
     if selected_customer not in customers:
-        selected_customer = customers[0]
-    purchased, recommended, rec_message = recommend_products(data, selected_customer)
-    segments, segment_meta, activity = customer_analysis(data)
-    insights = business_insights(data, activity)
-    rec_eval = forecast_cache.get_or_compute(
-        (object_id, "recommendation-validation"), lambda: recommendation_evaluation(data))
+        selected_customer = previous_selection if previous_selection in customers else customers[0]
+    customer_index = customers.index(selected_customer)
+    session["selected_customer_index"] = customer_index
+    purchased, purchased_total, recommended, rec_message = analytics_cache.get_or_compute(
+        (*cache_key, "recommendations", customer_index), lambda: customer_recommendations(data, selected_customer))
+    full = analytics_cache.get_or_compute(
+        (*cache_key, "full-analysis"), lambda: full_dataset_analysis(data, original, mapping))
+    rec_eval = analytics_cache.get_or_compute(
+        (*cache_key, "recommendation-validation"), lambda: recommendation_evaluation(data))
     model, horizon = normalize_settings(session.get("forecast_model", "auto"), session.get("forecast_horizon", 6))
-    forecast = forecast_cache.get_or_compute(
-        (object_id, model, horizon),
+    forecast = analytics_cache.get_or_compute(
+        (*cache_key, "forecast", model, horizon),
         lambda: generate_forecast(data, "Date", "Quantity", "Price", model=model, horizon=horizon))
     # Never cache a per-response nonce. Plotly's internally generated scripts need it.
     if forecast.get("chart"):
         forecast = dict(forecast, chart=nonce_chart(forecast["chart"]))
     revenue = "Price" in data
-    return view(status=400 if bi_error else 200, filename=session.get("dataset_name", "Uploaded dataset"),
+    return view(status=400 if bi_error or recommendation_input_error else 200, filename=session.get("dataset_name", "Uploaded dataset"),
                 total_customers=len(customers), total_products=data["Product"].nunique(),
                 total_sales=sales_label((data["Quantity"] * data["Price"]).sum()) if revenue else "Price Column Missing",
                 revenue_available=revenue, transactions=len(data),
                 preview_data=original.head().to_html(index=False, classes="table", border=0, escape=True),
-                segmentation_table=segments.head(1000).to_html(index=False, classes="table", border=0, escape=True),
-                segment_total=len(segments), customer_input=len(customers)>1000,
+                segmentation_table=full["segmentation_table"],
+                segment_total=full["segment_total"], customer_input=len(customers)>1000,
                 customers=customers[:1000], selected_customer=selected_customer,
-                purchased_products=purchased, recommended_products=recommended,
+                purchased_products=purchased, purchased_total=purchased_total, recommended_products=recommended,
+                recommendation_input_error=recommendation_input_error,
                 recommendation_message=rec_message, forecast_result=forecast,
-                mapping=mapping, quality_notes=notes, forecast_model=model, forecast_horizon=horizon,
-                segment_meta=segment_meta, rec_eval=rec_eval, insights=insights,
+                mapping=mapping, quality_notes=notes, quality=full["quality"], forecast_model=model, forecast_horizon=horizon,
+                segment_meta=full["segment_meta"], rec_eval=rec_eval, insights=full["insights"],
                 bi_report=bi_report, bi_config=bi_config, bi_error=bi_error, monthly_chart=trend_chart)
 
 

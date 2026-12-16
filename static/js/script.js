@@ -42,28 +42,83 @@ document.addEventListener("DOMContentLoaded", () => {
   try {
     const id = sessionStorage.getItem("market_result_section");
     sessionStorage.removeItem("market_result_section");
-    if (id && document.getElementById(id)) {
-      requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({behavior: "auto"}));
+    const target = id && document.getElementById(id);
+    if (target) {
+      // Align the URL and scroll target so the old #overview fragment cannot win.
+      history.replaceState(null, "", "#" + id);
+      requestAnimationFrame(() => target.scrollIntoView({behavior: "instant"}));
     }
   } catch (_) { /* optional UX enhancement */ }
 
-  document.querySelectorAll('a[href^="#"]').forEach(link => {
+  // Native fragment navigation preserves URL, keyboard behavior and history.
+  // On a small screen, collapse the expanded menu before aligning the destination.
+  document.querySelectorAll('#navbarNav a[href^="#"]').forEach(link => {
     link.addEventListener("click", event => {
-      const href = link.getAttribute("href");
-      if (href === "#") {
-        event.preventDefault(); window.scrollTo({top: 0, behavior});
-        return;
-      }
-      const target = document.getElementById(href.slice(1));
-      if (!target) return;
-      event.preventDefault();
-      target.scrollIntoView({behavior});
       const menu = document.getElementById("navbarNav");
-      if (menu?.classList.contains("show") && window.bootstrap?.Collapse) {
-        window.bootstrap.Collapse.getOrCreateInstance(menu).hide();
-      }
+      const href = link.getAttribute("href");
+      const target = document.getElementById(href.slice(1));
+      if (!target || !menu?.classList.contains("show") || !window.bootstrap?.Collapse) return;
+      event.preventDefault();
+      menu.addEventListener("hidden.bs.collapse", () => {
+        if (location.hash !== href) history.pushState(null, "", href);
+        target.scrollIntoView({behavior});
+      }, {once:true});
+      window.bootstrap.Collapse.getOrCreateInstance(menu).hide();
     });
   });
+
+  // Keep the dashboard open and report a failed export inline.
+  // The ordinary POST form remains available when JavaScript is disabled.
+  if (window.fetch && window.URL?.createObjectURL) {
+    document.querySelectorAll("form[data-download]").forEach(form => {
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (form.dataset.downloading) return;
+        form.dataset.downloading = "true";
+        const button = form.querySelector('button[type="submit"]');
+        const feedback = form.querySelector(".download-feedback") ||
+          form.closest(".report-actions")?.querySelector(".download-feedback");
+        const show = (text, error=false) => {
+          if (feedback) {
+            feedback.hidden = false;
+            feedback.textContent = text;
+            feedback.classList.toggle("text-danger", error);
+            feedback.classList.toggle("text-secondary", !error);
+          }
+        };
+        button.disabled = true;
+        form.setAttribute("aria-busy", "true");
+        show("Preparing CSV…");
+        try {
+          const response = await fetch(form.action, {
+            method:"POST", body:new FormData(form), credentials:"same-origin",
+            cache:"no-store"
+          });
+          if (!response.ok || !response.headers.get("Content-Type")?.startsWith("text/csv")) {
+            throw new Error(response.status === 429 ? "Too many requests. Try again shortly." :
+              response.status === 413 ? "The export is too large. Try a smaller dataset." :
+              "The report could not be generated. Check the active dataset and retry.");
+          }
+          const blob = await response.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = form.dataset.download;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+          show("CSV prepared. Check your downloads.");
+        } catch (error) {
+          show(error.message || "Download failed. Please retry.", true);
+        } finally {
+          button.disabled = false;
+          form.removeAttribute("aria-busy");
+          delete form.dataset.downloading;
+        }
+      });
+    });
+  }
 
   const navLinks = [...document.querySelectorAll(".nav-link[href^='#']")];
   const sections = navLinks.map(link => document.getElementById(link.getAttribute("href").slice(1))).filter(Boolean);
@@ -73,7 +128,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const updateScroll = () => {
     const y = window.scrollY;
     let current = sections[0]?.id;
-    sections.forEach(section => { if (section.getBoundingClientRect().top <= 180) current = section.id; });
+    const navHeight = document.querySelector(".navbar")?.offsetHeight || 80;
+    sections.forEach(section => { if (section.getBoundingClientRect().top <= navHeight + 90) current = section.id; });
     navLinks.forEach(link => {
       const active = link.getAttribute("href") === "#" + current;
       link.classList.toggle("active", active);
@@ -93,11 +149,12 @@ document.addEventListener("DOMContentLoaded", () => {
   const segmentSearch = document.getElementById("segmentSearch");
   const rows = [...document.querySelectorAll(".segmentation-scroll tbody tr")];
   const resultCount = document.getElementById("segmentCount");
+  const rowText = rows.map(row => row.textContent.toLowerCase());
   const filterSegments = () => {
     const query = segmentSearch?.value.trim().toLowerCase() || "";
     let matches = 0;
-    rows.forEach(row => { const visible = row.textContent.toLowerCase().includes(query); row.hidden = !visible; if (visible) matches++; });
-    if (resultCount) resultCount.textContent = matches + " of " + rows.length + " customers";
+    rows.forEach((row, index) => { const visible = rowText[index].includes(query); row.hidden = !visible; if (visible) matches++; });
+    if (resultCount) resultCount.textContent = matches + " of " + rows.length + " displayed customers";
   };
   if (segmentSearch) { segmentSearch.addEventListener("input", filterSegments); filterSegments(); }
 

@@ -52,17 +52,24 @@ class IntelligenceTests(unittest.TestCase):
     def test_rec_validation_removes_target_rows(self):
         d=frame()
         calls=[]
-        def verify(training,customer,limit):
-            calls.append((training.copy(),customer))
+        from analytics import prepare_baskets, rank_recommendations
+        training_calls=[]
+        def prepare(training):
+            training_calls.append(training.copy())
+            return prepare_baskets(training)
+        def verify(prepared,customer,limit):
+            training = training_calls[0]
+            calls.append(customer)
             seen=set(training.loc[training.CustomerID==customer,"Product"])
             self.assertEqual(len(seen),1)
             target=({"Tea","Cup"}-seen).pop()
             return list(seen),[{"product":target}],None
-        with patch("intelligence.recommend_products",side_effect=verify):
+        with patch("intelligence.prepare_baskets",side_effect=prepare) as build, patch("intelligence.rank_recommendations",side_effect=verify):
             result=recommendation_evaluation(d)
         self.assertEqual(result["tested"],5)
         self.assertEqual(result["hit_rate"],1)
         self.assertEqual(len(calls),5)
+        build.assert_called_once()
 
     def test_real_rec_validation_and_small_dataset(self):
         result=recommendation_evaluation(frame())

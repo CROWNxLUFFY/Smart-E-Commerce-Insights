@@ -5,7 +5,7 @@ from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 
-from analytics import recommend_products
+from analytics import prepare_baskets, rank_recommendations
 
 SAMPLE_LIMIT = 2000
 INACTIVE_DAYS = 90
@@ -107,15 +107,15 @@ def recommendation_evaluation(data):
     hidden = {customer: str(rng.choice(sorted(baskets[customer]))) for customer in chosen}
     holdout = data["CustomerID"].map(hidden).eq(data["Product"])
     training = data.loc[~holdout]
-    train_qty = training.groupby(["CustomerID","Product"])["Quantity"].sum()
-    train_positive = train_qty[train_qty > 0].reset_index()
-    popular = (train_positive.groupby("Product")["CustomerID"].nunique()
-               .sort_index().sort_values(ascending=False, kind="stable").index.tolist())
+    # All held-out targets share the same training basket. Mine it only once.
+    prepared = prepare_baskets(training)
+    popular = prepared[3]
     hits = baseline_hits = 0
     for customer, target in hidden.items():
-        purchased, recs, _ = recommend_products(training, customer, limit=5)
+        purchased, recs, _ = rank_recommendations(prepared, customer, limit=5)
         hits += target in [r["product"] for r in recs]
-        baseline_hits += target in [p for p in popular if p not in purchased][:5]
+        purchased_set = set(purchased)
+        baseline_hits += target in [p for p in popular if p not in purchased_set][:5]
     return dict(message=None, tested=len(hidden), hits=hits, baseline_hits=baseline_hits,
                 hit_rate=hits/len(hidden), baseline_rate=baseline_hits/len(hidden))
 

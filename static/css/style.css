@@ -1475,3 +1475,43 @@ opacity:0;
   .report-actions .btn { font-size:.85rem; }
   .bi-filters { padding:.8rem; }
 }
+
+
+/* Phase 4: responsive navigation, readable diagnostics and focused interactions. */
+body { overflow-x: clip; }
+.navbar { position: sticky; top: 0; z-index: 1030; padding: 12px 0; background: #182239; }
+.navbar .navbar-brand { flex-shrink: 1; max-width: calc(100% - 64px); }
+.navbar .nav-link { margin-left: 8px; white-space: nowrap; font-size: .9rem; }
+.navbar-toggler { flex-shrink: 0; }
+.hero-section { isolation: isolate; overflow: clip; }
+html { scroll-padding-top: 94px; }
+.quality-card { padding: clamp(16px, 3vw, 25px); }
+.quality-card .section-header { margin-bottom: .85rem; }
+.quality-status { border-radius: 999px; padding: 7px 12px; font-size: .8rem; font-weight: 600; white-space: nowrap; align-self: flex-start; }
+.quality-passed { background: #dcfce7; color: #166534; }
+.quality-review { background: #ffedd5; color: #9a3412; }
+.quality-notes { color: #475569; padding-left: 1.2rem; margin-bottom: 1rem; }
+.quality-card .table th[scope=row] { color: #334155; font-size: .86rem; white-space: nowrap; }
+.quality-card .mapping-panel { padding: 12px 16px; }
+.bi-filters input[type=date] { width: 100%; min-width: 0; font-size: .9rem; padding: 10px; border: 1px solid #cbd5e1; }
+.bi-filters select { min-width: 0; border: 1px solid #cbd5e1; font-size: .9rem; }
+.bi-filters .row > div { min-width: 0; }
+.report-actions .btn-outline-secondary, .segmentation-scroll + form .btn-outline-secondary { color: #334155; border-color: #8797b0; background: #fff; }
+.report-actions .btn-outline-secondary:hover, .segmentation-scroll + form .btn-outline-secondary:hover { color: #fff; background: #334155; }
+.dashboard-card, .dashboard-card:hover { transform: none; }
+#backToTop { z-index: 1025; }
+@media (max-width: 1199.98px) {
+  .navbar .nav-link { margin-left: 0; padding: 10px 12px; }
+  .navbar .navbar-collapse { max-height: 65vh; overflow-y: auto; }
+}
+@media (max-width: 575.98px) {
+  html { scroll-padding-top: 82px; }
+  .navbar { padding: 8px 0; }
+  .navbar .navbar-brand { font-size: 18px; }
+  .quality-card .insight-tile { padding: .65rem; }
+  .quality-card .insight-tile > span { font-size: .75rem; }
+  .quality-card .insight-tile > p { font-size: .72rem; }
+  .report-actions > .d-flex { width: 100%; }
+  .report-actions form { flex: 1 1 135px; }
+  .report-actions .btn { width: 100%; padding: 10px; }
+}

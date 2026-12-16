@@ -30,6 +30,10 @@ def parse_csv(content):
                                encoding="utf-8-sig", nrows=MAX_ROWS + 1)
     except (UnicodeError, pd.errors.ParserError, pd.errors.EmptyDataError):
         raise DataValidationError("This file could not be read as a CSV. Save it as UTF-8 CSV and try again.") from None
+    # Pandas can infer an implicit index when a row has extra fields. Reject
+    # rather than silently shifting customer, product, quantity and price columns.
+    if not isinstance(original.index, pd.RangeIndex):
+        raise DataValidationError("Some CSV rows have extra fields. Use the same number of columns in every row.")
     if original.empty:
         raise DataValidationError("The CSV contains no data rows.")
     if len(original) > MAX_ROWS or len(original.columns) > MAX_COLUMNS:
@@ -85,32 +89,33 @@ def segment_customers(data):
     return customer_analysis(data)[0]
 
 
-def recommend_products(data, customer, limit=5):
-    """Rank unseen products by pairwise association, related baskets, then popularity.
-
-    Small catalogs use actual Apriori frequent-pair mining. Large catalogs use
-    exact targeted pair counts with a bounded candidate pool to prevent combinatorial
-    explosions. Scores are descriptive historical statistics, not purchase probabilities.
-    """
+def prepare_baskets(data):
+    """Build the purchase index and frequent pairs once per training dataset."""
     pair_qty = data.groupby(["CustomerID", "Product"], sort=False)["Quantity"].sum()
     presence = pair_qty[pair_qty > 0].reset_index()
     buyers = {str(product): set(group["CustomerID"]) for product, group in presence.groupby("Product", sort=False)}
-    customers = set(presence["CustomerID"])
-    n = len(customers)
-    purchased = sorted(product for product, ids in buyers.items() if customer in ids)
-    unseen = [product for product in buyers if product not in purchased]
-    if not n:
-        return purchased, [], "No positive net purchases were found in this dataset."
-    if not unseen:
-        return purchased, [], "This customer has purchased every product with positive sales. There are no unseen products to recommend."
-    # Keep common products first and break ties deterministically.
-    pool = sorted(unseen, key=lambda p: (-len(buyers[p]), p))[:200]
-    anchors = sorted(purchased, key=lambda p: (-len(buyers[p]), p))[:30]
+    n = int(presence["CustomerID"].nunique())
     frequent_pairs = None
-    if anchors and len(buyers) <= 200 and n <= 2000:
+    if 2 <= len(buyers) <= 200 and 2 <= n <= 2000:
         basket = pd.crosstab(presence["CustomerID"], presence["Product"]).gt(0)
         found = apriori(basket, min_support=0.05, use_colnames=True, max_len=2)
         frequent_pairs = {items for items in found["itemsets"] if len(items) == 2}
+    popularity = sorted(buyers, key=lambda product: (-len(buyers[product]), product))
+    return buyers, n, frequent_pairs, popularity
+
+
+def rank_recommendations(prepared, customer, limit=5):
+    """Rank unpurchased products using the prepared association-rule index."""
+    buyers, n, frequent_pairs, popularity = prepared
+    purchased = sorted(product for product, ids in buyers.items() if customer in ids)
+    purchased_set = set(purchased)
+    if not n:
+        return purchased, [], "No positive net purchases were found in this dataset."
+    if len(purchased) == len(buyers):
+        return purchased, [], "This customer has purchased every product with positive sales. There are no unseen products to recommend."
+    # Same ordering and candidate limits as before; avoid scanning a list for membership.
+    pool = [product for product in popularity if product not in purchased_set][:200]
+    anchors = [product for product in popularity if product in purchased_set][:30]
     ranked = []
     for product in pool:
         target = buyers[product]
@@ -149,3 +154,9 @@ def recommend_products(data, customer, limit=5):
         ranked.append(item)
     ranked.sort(key=lambda x: (x["tier"], -(x["confidence"] or 0), -(x["lift"] or 0), -x["count"], x["product"]))
     return purchased, ranked[:limit], None
+
+
+
+def recommend_products(data, customer, limit=5):
+    """Public entry point. Small catalogs use Apriori; larger ones use bounded pair counts."""
+    return rank_recommendations(prepare_baskets(data), customer, limit)

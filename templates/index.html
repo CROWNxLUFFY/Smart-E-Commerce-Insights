@@ -9,7 +9,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='phase3') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='phase4') }}">
+  {% if monthly_chart or (forecast_result and forecast_result.chart) %}
+  <script src="https://cdn.plot.ly/plotly-{{ plotly_version }}.min.js"></script>
+  {% endif %}
 </head>
 <body>
   <a class="visually-hidden-focusable skip-link" href="#overview">Skip to dashboard</a>
@@ -22,7 +25,7 @@
   </div>
   <div id="progressBar" aria-hidden="true"></div>
   <button id="backToTop" type="button" aria-label="Back to top"><i class="bi bi-arrow-up" aria-hidden="true"></i></button>
-  <nav class="navbar navbar-expand-lg shadow-lg" data-bs-theme="dark" aria-label="Main navigation">
+  <nav class="navbar navbar-expand-xl shadow-lg" data-bs-theme="dark" aria-label="Main navigation">
     <div class="container">
       <a class="navbar-brand fw-bold text-white" href="#"><i class="bi bi-cpu-fill me-2" aria-hidden="true"></i>Market Insights AI</a>
       <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav"
@@ -46,7 +49,7 @@
       <p class="hero-subtitle mt-4">Customer Segmentation · Product Recommendations · Sales Forecasting · Business Insights</p>
       <div class="hero-buttons mt-5">
         <a href="#upload-section" class="btn btn-primary btn-lg px-5"><i class="bi bi-cloud-arrow-up-fill me-2" aria-hidden="true"></i>Upload Dataset</a>
-        {% if filename %}<a href="#overview" class="btn btn-outline-light btn-lg px-5"><i class="bi bi-bar-chart-fill me-2" aria-hidden="true"></i>View Dashboard</a>{% endif %}
+        {% if filename %}<a href="#explorer" class="btn btn-outline-light btn-lg px-5"><i class="bi bi-bar-chart-fill me-2" aria-hidden="true"></i>View Dashboard</a>{% endif %}
       </div>
     </div>
     <section id="overview" aria-label="Dataset overview">
@@ -101,13 +104,29 @@
         <div class="alert alert-success shadow-sm" role="status">
           <i class="bi bi-check-circle-fill me-2" aria-hidden="true"></i>Dataset Uploaded Successfully <strong class="ms-2 dataset-name">{{ filename }}</strong>
         </div>
-        {% if quality_notes %}
-          <div class="alert alert-info" role="status"><strong>Data quality notes</strong><ul class="mb-0 mt-2">{% for note in quality_notes %}<li>{{ note }}</li>{% endfor %}</ul></div>
+        {% if quality %}
+        <section class="glass-card quality-card mb-4" aria-label="Data quality">
+          <div class="section-header mb-3">
+            <div><h3 class="h4"><i class="bi bi-clipboard-check me-2" aria-hidden="true"></i>Data Quality</h3>
+              <p>Validation of the full uploaded dataset, before filters.</p></div>
+            <span class="quality-status {% if quality.review %}quality-review{% else %}quality-passed{% endif %}">{% if quality.review %}Review suggested{% else %}Validation passed{% endif %}</span>
+          </div>
+          <div class="row g-2">
+            <div class="col-6 col-md-3"><div class="insight-tile"><span>Detected fields</span><strong>{{ quality.mapped_columns }}/5</strong><p>{{ quality.source_columns }} CSV columns</p></div></div>
+            <div class="col-6 col-md-3"><div class="insight-tile"><span>Blank cells</span><strong>{{ "{:,}".format(quality.missing_cells) }}</strong><p>Mapped fields only</p></div></div>
+            <div class="col-6 col-md-3"><div class="insight-tile"><span>Exact duplicate rows</span><strong>{{ "{:,}".format(quality.duplicate_rows) }}</strong><p>Repeated rows retained</p></div></div>
+            <div class="col-6 col-md-3"><div class="insight-tile"><span>Invalid dates</span><strong>{% if quality.invalid_dates is not none %}{{ "{:,}".format(quality.invalid_dates) }}{% else %}—{% endif %}</strong><p>{% if quality.missing_dates is not none %}{{ quality.missing_dates }} blank dates{% else %}Date column missing{% endif %}</p></div></div>
+          </div>
+          <p class="small text-secondary mt-3 mb-2">Required IDs and numeric values passed validation. Duplicate rows are not removed because they may be separate transactions. {{ "{:,}".format(quality.return_rows) }} return rows; {{ "{:,}".format(quality.zero_quantity_rows) }} zero-quantity rows.</p>
+          {% if quality_notes %}<ul class="quality-notes small">{% for note in quality_notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
+          <details class="mapping-panel">
+            <summary>Detected columns and field checks</summary>
+            <div class="table-responsive mt-3"><table class="table mb-0"><thead><tr><th scope="col">Field</th><th scope="col">CSV column</th><th scope="col">Blank cells</th><th scope="col">Invalid values</th></tr></thead>
+              <tbody>{% for field in quality.columns %}<tr><th scope="row">{{ field.field }}</th><td>{{ field.source if field.source is not none else "Not provided" }}</td><td>{{ field.missing if field.missing is not none else "—" }}</td><td>{{ field.invalid if field.invalid is not none else "—" }}</td></tr>{% endfor %}</tbody>
+            </table></div>
+          </details>
+        </section>
         {% endif %}
-        <details class="mapping-panel mb-4">
-          <summary>Detected columns</summary>
-          <dl class="mapping-grid mb-0">{% for field, source in mapping.items() %}<div><dt>{{ field }}</dt><dd>{{ source }}</dd></div>{% endfor %}</dl>
-        </details>
         <div class="row g-4 mb-5">
           <div class="col-xl-3 col-md-6"><div class="dashboard-card customers"><div class="icon-box"><i class="bi bi-people-fill" aria-hidden="true"></i></div><div><h6>Total Customers</h6><h2>{{ total_customers }}</h2></div></div></div>
           <div class="col-xl-3 col-md-6"><div class="dashboard-card products"><div class="icon-box"><i class="bi bi-box-seam-fill" aria-hidden="true"></i></div><div><h6>Total Products</h6><h2>{{ total_products }}</h2></div></div></div>
@@ -196,16 +215,17 @@
         <div class="report-actions mt-4">
           <div><h4 class="h5 mb-1">Export this view</h4><p class="small text-secondary mb-0">Download metrics, monthly values and ranked products with the applied filters.</p></div>
           <div class="d-flex gap-2 flex-wrap">
-            <form method="POST"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="bi_csv"><button type="submit" class="btn btn-outline-secondary"><i class="bi bi-file-earmark-spreadsheet me-1" aria-hidden="true"></i>Download CSV</button></form>
+            <form method="POST" data-download="market_insights_report.csv"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="bi_csv"><button type="submit" class="btn btn-outline-secondary"><i class="bi bi-file-earmark-spreadsheet me-1" aria-hidden="true"></i>Download CSV</button></form>
             <form method="POST" target="_blank" rel="noopener"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="bi_print"><button type="submit" class="btn btn-primary"><i class="bi bi-printer me-1" aria-hidden="true"></i>Print / Save PDF</button></form>
           </div>
+          <p class="download-feedback small mb-0 w-100" role="status" hidden></p>
         </div>
       </div>
     </section>
     {% endif %}
     {% if insights %}
     <section id="insights" class="dashboard-section"><div class="glass-card mb-5">
-      <div class="section-header"><div><h3><i class="bi bi-lightbulb-fill me-2" aria-hidden="true"></i>Business Insights</h3><p>Actionable observations from the uploaded dataset, not predictions.</p></div></div>
+      <div class="section-header"><div><h3><i class="bi bi-lightbulb-fill me-2" aria-hidden="true"></i>Business Insights</h3><p>Full-dataset observations, independent of Sales Explorer filters. These are descriptive, not predictions.</p></div></div>
       <div class="row g-3 mb-4">
         {% if insights.top_product %}
         <div class="col-md-6 col-xl-3"><article class="insight-tile"><span>Highest net sales product</span><strong>{{ insights.top_product.name }}</strong><p>{{ "{:,.2f}".format(insights.top_product.value) }} in dataset currency. Review inventory and demand.</p></article></div>
@@ -254,11 +274,11 @@
         </details>
         <div class="row align-items-end g-2 mb-3">
           <div class="col-lg-6"><label for="segmentSearch" class="form-label">Search customers or segments</label><input id="segmentSearch" type="search" class="form-control filter-input" placeholder="Search table…" autocomplete="off"></div>
-          <div class="col-lg-6"><p class="small text-secondary mb-2" id="segmentCount" role="status"></p></div>
+          <div class="col-lg-6"><p class="small text-secondary mb-2" id="segmentCount" role="status">{{ [segment_total, 1000]|min }} displayed customers</p></div>
         </div>
         {% if segment_total>1000 %}<p class="small text-secondary">Showing the first 1,000 of {{ segment_total }} customers; download the CSV to view all segments.</p>{% endif %}
         <div class="table-responsive segmentation-scroll" tabindex="0" aria-label="Customer segmentation table">{{ segmentation_table|safe }}</div>
-        <form method="POST" class="mt-3"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="segment_csv"><button type="submit" class="btn btn-outline-secondary"><i class="bi bi-download me-1" aria-hidden="true"></i>Download segmentation CSV</button></form>
+        <form method="POST" class="mt-3" data-download="customer_segmentation.csv"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="segment_csv"><button type="submit" class="btn btn-outline-secondary"><i class="bi bi-download me-1" aria-hidden="true"></i>Download segmentation CSV</button><p class="download-feedback small mt-2 mb-0" role="status" hidden></p></form>
       </div></section>
     {% endif %}
     {% if customers %}
@@ -295,16 +315,18 @@
             <div class="col-lg-3 d-grid"><button type="submit" class="btn btn-success btn-lg"><i class="bi bi-magic me-2" aria-hidden="true"></i>Generate</button></div>
           </div>
         </form>
+        {% if recommendation_input_error %}<div class="alert alert-warning mt-3" role="alert">{{ recommendation_input_error }} Showing the last valid selection.</div>{% endif %}
         {% if selected_customer %}
           <div class="row g-4 mt-4" aria-label="Recommendation results">
             <div class="col-lg-5">
               <h4><i class="bi bi-person-circle me-2" aria-hidden="true"></i>Selected Customer</h4>
               <div class="customer-box">{{ selected_customer }}</div>
-              <h5 class="mt-4">Purchased Products <span class="small text-secondary">({{ purchased_products|length }})</span></h5>
+              <h5 class="mt-4">Purchased Products <span class="small text-secondary">({{ purchased_total }})</span></h5>
               <ul class="premium-list purchased-list">
                 {% for product in purchased_products %}<li><i class="bi bi-check-circle-fill me-2" aria-hidden="true"></i><span>{{ product }}</span></li>
                 {% else %}<li>No positive net purchases yet.</li>{% endfor %}
               </ul>
+              {% if purchased_total > purchased_products|length %}<p class="small text-secondary">Showing the first {{ purchased_products|length }} purchased products.</p>{% endif %}
             </div>
             <div class="col-lg-7">
               <h4><i class="bi bi-lightning-fill me-2" aria-hidden="true"></i>AI Recommendations</h4>
@@ -381,10 +403,10 @@
   </main>
   <footer class="footer-section"><div class="container"><div class="row g-4 align-items-center">
     <div class="col-lg-6"><h3 class="footer-logo"><i class="bi bi-cpu-fill me-2" aria-hidden="true"></i>Market Insights AI</h3><p>Business intelligence with Flask, Machine Learning and Interactive Analytics.</p></div>
-    <div class="col-lg-3"><h5>Platform</h5><ul class="footer-links"><li><a href="#overview">Dashboard</a></li>{% if forecast_result %}<li><a href="#forecast">Forecasting</a></li>{% endif %}{% if customers %}<li><a href="#recommendation">Recommendations</a></li>{% endif %}{% if segmentation_table %}<li><a href="#segmentation">Segmentation</a></li>{% endif %}</ul></div>
+    <div class="col-lg-3"><h5>Platform</h5><ul class="footer-links"><li><a href="#overview">Dashboard</a></li>{% if bi_report %}<li><a href="#explorer">Sales Explorer</a></li>{% endif %}{% if forecast_result %}<li><a href="#forecast">Forecasting</a></li>{% endif %}{% if customers %}<li><a href="#recommendation">Recommendations</a></li>{% endif %}{% if segmentation_table %}<li><a href="#segmentation">Segmentation</a></li>{% endif %}</ul></div>
     <div class="col-lg-3 text-lg-end"><h5>Developed By</h5><p>Annavarapu Naga Venkata Abhijit</p><p>B.Tech Major Project · 2026</p></div>
   </div><hr><div class="text-center">© 2026 Market Insights AI Platform. All Rights Reserved.</div></div></footer>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-  <script src="{{ url_for('static', filename='js/script.js', v='phase3') }}"></script>
+  <script src="{{ url_for('static', filename='js/script.js', v='phase4') }}"></script>
 </body>
 </html>

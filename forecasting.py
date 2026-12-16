@@ -139,7 +139,7 @@ def _chart(history, predicted, lower, upper, model):
     fig.update_layout(template="plotly_white", height=480, hovermode="x unified",
                       xaxis_title="Month", yaxis_title="Sales (dataset currency)",
                       paper_bgcolor="rgba(0,0,0,0)", margin=dict(l=55, r=20, t=25, b=55))
-    return fig.to_html(full_html=False, include_plotlyjs="cdn",
+    return fig.to_html(full_html=False, include_plotlyjs=False,
                        config={"responsive": True, "displaylogo": False, "modeBarButtonsToRemove": ["sendDataToCloud", "lasso2d", "select2d"]})
 
 

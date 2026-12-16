@@ -8,7 +8,7 @@ The cleanup worker uses a distributed ten-minute lease, deletes up to 25 expired
 ## Resource protection
 - Per-IP fixed windows: eight upload attempts/hour and 30 analytics requests/minute, with HTTP 429 and Retry-After. Invalid file attempts count; no account or raw IP is saved. The key is HMAC-SHA256 of the platform-supplied client IP. Shared networks share quotas. Fixed windows allow bursts on boundaries; this is application protection, not a DDoS firewall.
 - Atomic Postgres UPSERT RPC with fixed actions and limits; RLS and explicit privileges restrict the registry/counters/RPC to service role. A protection-service outage returns HTTP 503 rather than running unrestricted.
-- Forecast cache: same immutable dataset, model and horizon; five minutes, max 8 entries/4 MiB per warm worker. No persistent raw-data cache. Cold instances still recompute; no cross-user reuse. Current dataset deletion invalidates local cached results; authoritative registry prevents stale reuse across workers.
+- Derived analytics cache: same dataset object and content digest, with relevant model/horizon/customer parameters; five minutes, max 8 entries/4 MiB estimated representation per warm worker. No persistent raw-data cache. Cold instances still recompute; no cross-user reuse. Current dataset deletion invalidates local cached results; authoritative registry prevents stale reuse across workers.
 - Nonce-based CSP, restricted connection/origin policy and Permissions-Policy; dashboard/session responses remain no-store. CSS/JS assets cache for one hour with versioned URLs.
 
 ## Deployment gate

@@ -105,6 +105,8 @@ class UploadTests(unittest.TestCase):
         self.enterContext(patch.object(app, "register"))
         self.active = self.enterContext(patch.object(app, "active", return_value=True))
         self.enterContext(patch.object(app, "run_cleanup"))
+        from reliability import AnalyticsCache
+        self.enterContext(patch.object(app, "analytics_cache", AnalyticsCache()))
         self.app = app.app
         self.app.config.update(TESTING=True)
 
@@ -278,6 +280,87 @@ class UploadTests(unittest.TestCase):
                 self.assertIn(b"3,564",response.data)
             self.quota.assert_not_called()
             self.bucket.download.assert_not_called()
+
+    def test_quality_panel_and_required_validation(self):
+        content = b"CustomerID,Product,Quantity,Price,Date,OrderID\nA,x,1,10,2024-01-01,01\nA,x,1,10,2024-01-01,01\nB,y,-1,10,,02\nC,z,0,2,bad,03\n"
+        self.bucket.download.return_value=content
+        with self.app.test_client() as client:
+            token=self.token(client)
+            res=client.post("/",data={"csrf_token":token,"csv_file":(io.BytesIO(content),"quality.csv")},follow_redirects=True)
+            self.assertEqual(res.status_code,200)
+            self.assertIn(b"Data Quality",res.data)
+            self.assertIn(b"Review suggested",res.data)
+            self.assertIn(b"Exact duplicate rows",res.data)
+            self.assertIn(b"1 return rows; 1 zero-quantity rows",res.data)
+            self.assertIn(b"4 of 4 transaction rows",res.data)
+            self.assertIn(b"Detected columns and field checks",res.data)
+            res=client.post("/",data={"csrf_token":token,"csv_file":(io.BytesIO(b"CustomerID,Product,Quantity\nA,x,bad"),"bad.csv")})
+            self.assertEqual(res.status_code,400)
+            self.assertIn(b"invalid Quantity",res.data)
+            self.bucket.upload.assert_called_once()
+
+    def test_cache_reuses_full_history_and_checks_expiry(self):
+        name="managed/00000000-0000-0000-0000-000000000001.csv"
+        with self.app.test_client() as client, patch.object(self.app_module,"full_dataset_analysis",wraps=self.app_module.full_dataset_analysis) as full:
+            token=self.token(client)
+            with client.session_transaction() as sess:
+                sess["csv_file"]=name
+                sess["dataset_name"]="test.csv"
+            self.assertEqual(client.get("/").status_code,200)
+            self.assertEqual(client.post("/",data={"csrf_token":token,"action":"bi_filter","bi_product":"0"}).status_code,200)
+            self.assertEqual(client.post("/",data={"csrf_token":token,"selected_customer":"001"}).status_code,200)
+            full.assert_called_once()
+            self.assertEqual(self.bucket.download.call_count,3)
+            self.active.return_value=False
+            expired=client.get("/")
+            self.assertIn(b"expired or was removed",expired.data)
+            self.assertEqual(self.bucket.download.call_count,3)
+            self.assertEqual(full.call_count,1)
+            self.assertFalse(self.app_module.analytics_cache.entries)
+
+    def test_cache_key_includes_dataset_and_content(self):
+        with self.app.test_client() as client, patch.object(self.app_module,"full_dataset_analysis",wraps=self.app_module.full_dataset_analysis) as full:
+            self.token(client)
+            for name in ("managed/00000000-0000-0000-0000-000000000001.csv","managed/00000000-0000-0000-0000-000000000002.csv"):
+                with client.session_transaction() as sess:
+                    sess["csv_file"]=name
+                    sess["dataset_name"]="test.csv"
+                self.assertEqual(client.get("/").status_code,200)
+            self.assertEqual(full.call_count,2)
+            self.bucket.download.return_value=sample().assign(Quantity=3).to_csv(index=False).encode()
+            self.assertEqual(client.get("/").status_code,200)
+            self.assertEqual(full.call_count,3)
+
+    def test_customer_selection_persists_and_unknown_id_is_explained(self):
+        with self.app.test_client() as client:
+            token=self.token(client)
+            with client.session_transaction() as sess:
+                sess["csv_file"]="managed/00000000-0000-0000-0000-000000000001.csv"
+                sess["dataset_name"]="test.csv"
+            self.assertEqual(client.post("/",data={"csrf_token":token,"selected_customer":"11"}).status_code,200)
+            with client.session_transaction() as sess:
+                self.assertIsInstance(sess["selected_customer_index"],int)
+                self.assertNotIn("selected_customer",sess)
+            res=client.get("/")
+            self.assertIn(b'value="11" selected',res.data)
+            res=client.post("/",data={"csrf_token":token,"selected_customer":"not-a-customer"})
+            self.assertEqual(res.status_code,400)
+            self.assertIn(b"Customer ID not found",res.data)
+            self.assertIn(b'value="11" selected',res.data)
+
+    def test_plotly_loaded_only_once_when_both_charts_present(self):
+        from test_forecasting import seasonal_data
+        self.bucket.download.return_value=seasonal_data(12).to_csv(index=False).encode()
+        with self.app.test_client() as client:
+            self.assertNotIn(b"https://cdn.plot.ly/plotly-",client.get("/").data)
+            with client.session_transaction() as sess:
+                sess["csv_file"]="managed/00000000-0000-0000-0000-000000000001.csv"
+                sess["dataset_name"]="test.csv"
+            res=client.get("/")
+            self.assertEqual(res.status_code,200)
+            self.assertEqual(res.data.count(b"https://cdn.plot.ly/plotly-"),1)
+            self.assertEqual(res.data.count(b"Plotly.newPlot"),2)
+            self.assertIn(b'data-download="market_insights_report.csv"',res.data)
 
     def test_health_and_security_headers(self):
         response = self.app.test_client().get("/healthz")

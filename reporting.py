@@ -145,7 +145,7 @@ def monthly_chart(report):
                       paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
                       xaxis=dict(type="category", title="Observed month", nticks=12),
                       yaxis_title=report["metric"] + (" (dataset currency)" if report["has_price"] else ""))
-    return fig.to_html(full_html=False,include_plotlyjs="cdn",config={"responsive":True,"displayModeBar":False})
+    return fig.to_html(full_html=False,include_plotlyjs=False,config={"responsive":True,"displayModeBar":False})
 
 
 def spreadsheet_safe(value):

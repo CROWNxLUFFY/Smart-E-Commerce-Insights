@@ -81,8 +81,8 @@ def cleanup(client):
     return len(names)
 
 
-class ForecastCache:
-    """Warm-worker only; bounded by entries and serialized chart size."""
+class AnalyticsCache:
+    """Warm-worker derived-result cache, bounded by entries and representation size."""
     def __init__(self, max_entries=8, ttl=300, max_bytes=4 * 1024 * 1024):
         self.entries = OrderedDict()
         self.lock = threading.Lock()
@@ -96,7 +96,7 @@ class ForecastCache:
                 return hit[1]
             self.entries.pop(key, None)
         result = compute()
-        # Forecast result is JSON-like; count its serialized representation.
+        # Only JSON-like derived results and HTML strings are cached. Estimate their size.
         size = len(repr(result).encode())
         if size <= self.max_bytes:
             with self.lock:
@@ -111,3 +111,7 @@ class ForecastCache:
             for key in list(self.entries):
                 if key[0] == name:
                     self.entries.pop(key)
+
+
+# Backward-compatible name used by the forecasting tests.
+ForecastCache = AnalyticsCache

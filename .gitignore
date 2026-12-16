@@ -1,0 +1,19 @@
+# Local Python environments, build artifacts and editor state
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+build/
+dist/
+*.egg-info/
+.vscode/
+.idea/
+.vercel/
+
+# Local credentials; set these in the shell or Vercel, never in Git
+.env
+.env.*
+!.env.example
