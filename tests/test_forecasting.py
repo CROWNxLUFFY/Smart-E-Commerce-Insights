@@ -94,6 +94,10 @@ class FlaskTests(unittest.TestCase):
         cls.storage_patch = patch.object(app, "supabase", SimpleNamespace(storage=cls.bucket))
         cls.storage_patch.start()
         cls.addClassCleanup(cls.storage_patch.stop)
+        for name, options in [("quota", {"return_value": (True,60)}), ("register", {}), ("active", {"return_value": True}), ("run_cleanup", {})]:
+            helper = patch.object(app, name, **options)
+            helper.start()
+            cls.addClassCleanup(helper.stop)
         app.app.config.update(TESTING=True)
         cls.app = app.app
 

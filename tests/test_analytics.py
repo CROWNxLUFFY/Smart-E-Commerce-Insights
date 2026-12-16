@@ -4,7 +4,7 @@ import pathlib
 import secrets
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 from types import SimpleNamespace
 
 import pandas as pd
@@ -101,6 +101,10 @@ class UploadTests(unittest.TestCase):
         self.patcher = patch.object(app, "supabase", SimpleNamespace(storage=self.bucket))
         self.patcher.start()
         self.addCleanup(self.patcher.stop)
+        self.quota = self.enterContext(patch.object(app, "quota", return_value=(True, 60)))
+        self.enterContext(patch.object(app, "register"))
+        self.active = self.enterContext(patch.object(app, "active", return_value=True))
+        self.enterContext(patch.object(app, "run_cleanup"))
         self.app = app.app
         self.app.config.update(TESTING=True)
 
@@ -137,6 +141,53 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(result.status_code,503)
             self.assertIn(b"storage service",result.data)
             self.assertNotIn(b"secret internal detail",result.data)
+
+    def test_rate_limit_blocks_before_upload(self):
+        self.quota.return_value = (False, 42)
+        with self.app.test_client() as client:
+            token = self.token(client)
+            res = client.post("/", data={"csrf_token":token, "csv_file":(io.BytesIO(sample().to_csv(index=False).encode()),"demo.csv")})
+            self.assertEqual(res.status_code, 429)
+            self.assertEqual(res.headers["Retry-After"], "42")
+            self.bucket.upload.assert_not_called()
+
+    def test_expired_session_never_downloads(self):
+        self.active.return_value = False
+        with self.app.test_client() as client:
+            with client.session_transaction() as sess:
+                sess["csv_file"] = "managed/00000000-0000-0000-0000-000000000001.csv"
+            res = client.get("/")
+            self.assertIn(b"expired or was removed", res.data)
+            self.bucket.download.assert_not_called()
+            with client.session_transaction() as sess:
+                self.assertNotIn("csv_file", sess)
+
+    def test_clear_removes_only_session_object(self):
+        with self.app.test_client() as client:
+            token = self.token(client)
+            name = "managed/00000000-0000-0000-0000-000000000001.csv"
+            with client.session_transaction() as sess:
+                sess["csv_file"] = name
+            with patch.object(self.app_module, "remove_dataset") as remove:
+                res = client.post("/", data={"csrf_token":token,"action":"clear","object_name":"other.csv"})
+                self.assertEqual(res.status_code,303)
+                remove.assert_called_once_with(self.app_module.supabase, name)
+            with client.session_transaction() as sess:
+                self.assertNotIn("csv_file", sess)
+
+    def test_no_unauthenticated_maintenance(self):
+        res = self.app.test_client().get("/api/maintenance")
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.headers["Cache-Control"], "no-store")
+
+    def test_csp_nonce_changes(self):
+        client = self.app.test_client()
+        first = client.get("/")
+        second = client.get("/")
+        self.assertIn("object-src 'none'", first.headers["Content-Security-Policy"])
+        self.assertNotEqual(first.headers["Content-Security-Policy"], second.headers["Content-Security-Policy"])
+        self.assertIn("camera=()", first.headers["Permissions-Policy"])
+        self.assertEqual(client.get("/static/js/script.js").headers["Cache-Control"], "public, max-age=3600")
 
     def test_health_and_security_headers(self):
         response = self.app.test_client().get("/healthz")

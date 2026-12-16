@@ -18,12 +18,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.querySelectorAll("form[data-action]").forEach(form => {
     form.addEventListener("submit", event => {
+      if (form.dataset.action === "clear" && !window.confirm("Permanently delete your current dataset?")) {
+        event.preventDefault();
+        return;
+      }
       if (form.dataset.submitting) { event.preventDefault(); return; }
       form.dataset.submitting = "true";
       form.setAttribute("aria-busy", "true");
       const currentAction = form.dataset.action;
       if (loaderText) loaderText.textContent = currentAction === "forecast" ? "Updating Forecast…" :
-        currentAction === "recommend" ? "Generating Recommendations…" : "Analyzing Dataset…";
+        currentAction === "recommend" ? "Generating Recommendations…" :
+        currentAction === "clear" ? "Deleting Dataset…" : "Analyzing Dataset…";
       loader?.classList.remove("hide");
       loader?.setAttribute("aria-hidden", "false");
       form.querySelectorAll("button[type=submit]").forEach(button => button.disabled = true);
