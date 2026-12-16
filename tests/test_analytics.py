@@ -189,6 +189,27 @@ class UploadTests(unittest.TestCase):
         self.assertIn("camera=()", first.headers["Permissions-Policy"])
         self.assertEqual(client.get("/static/js/script.js").headers["Cache-Control"], "public, max-age=3600")
 
+    def test_sample_dropdown_and_public_csvs(self):
+        from forecasting import monthly_sales
+        with self.app.test_client() as client:
+            page = client.get("/")
+            self.assertIn(b"Sample datasets", page.data)
+            for months, rows in [(12,891),(48,3564)]:
+                path = f"/static/datasets/market_insights_sample_{months}_months.csv"
+                self.assertIn(path.encode(), page.data)
+                with client.get(path) as response:
+                    self.assertEqual(response.status_code,200)
+                    self.assertIn("text/csv", response.content_type)
+                    parsed,*_ = parse_csv(response.get_data())
+                    self.assertEqual(len(parsed), rows)
+                    self.assertEqual(parsed["CustomerID"].nunique(),40)
+                    self.assertEqual(parsed["Product"].nunique(),10)
+                    series,_ = monthly_sales(parsed,"Date","Quantity","Price")
+                    self.assertEqual(len(series),months)
+            self.bucket.download.assert_not_called()
+            self.bucket.upload.assert_not_called()
+            self.quota.assert_not_called()
+
     def test_health_and_security_headers(self):
         response = self.app.test_client().get("/healthz")
         self.assertEqual(response.json, {"status":"ok","check":"application"})

@@ -1425,3 +1425,35 @@ opacity:0;
 .insight-tile > span { color: inherit; opacity: .82; font-size: .86rem; font-weight: 600; }
 .insight-tile > strong { font-size: clamp(1.1rem, 2vw, 1.55rem); line-height: 1.25; }
 .insight-tile > p { font-size: .82rem; margin: 0; line-height: 1.5; }
+
+/* Compact, keyboard-accessible sample dataset dropdown. */
+.sample-datasets {
+  border-top: 1px solid rgba(148, 163, 184, .4);
+  padding-top: .85rem;
+}
+.sample-datasets summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: .92rem;
+  color: inherit;
+}
+.sample-download {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: .65rem .75rem;
+  margin-top: .4rem;
+  border: 1px solid rgba(148, 163, 184, .35);
+  border-radius: .65rem;
+  background: rgba(148, 163, 184, .08);
+  color: inherit;
+  text-decoration: none;
+}
+.sample-download span { min-width: 0; }
+.sample-download strong { display: block; font-size: .84rem; }
+.sample-download small { display: block; font-size: .75rem; opacity: .8; }
+.sample-download:hover, .sample-download:focus-visible {
+  color: inherit; background: rgba(99, 102, 241, .13);
+  border-color: #6366f1; outline-offset: 2px;
+}
