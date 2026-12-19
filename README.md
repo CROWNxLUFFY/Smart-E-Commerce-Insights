@@ -84,7 +84,7 @@ Forecasting requires at least six consecutive months; annual SARIMA requires at 
 Use Python 3.12. Clone the repository and use the feature branch while evaluating the upgrade.
 
 ```bash
-git clone https://github.com/CROWNxLUFFY/Smart-E-Commerce-Insights.git
+git clone https://github.com/anvabhijit/Smart-E-Commerce-Insights.git
 cd Smart-E-Commerce-Insights
 git checkout feature/advanced-sales-forecasting
 python -m venv .venv
